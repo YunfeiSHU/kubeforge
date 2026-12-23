@@ -1,80 +1,87 @@
-# KubeForge Agent — K8s Cloud-Native Development Agent
+# KubeForge Incident Agent
 
-KubeForge Agent 是一个基于 **Golang + React/Monaco** 构建的 **Kubernetes 云原生研发智能体平台**，聚焦 K8s 应用编排（Manifest/Helm）、Operator/CRD 研发辅助、集群上下文感知联调与分级审批安全治理（Human-in-the-Loop）。
+KubeForge Incident Agent 是一个面向 Kubernetes 生产故障的 **CloudWeGo Eino 7 节点 StateGraph 诊断与受控修复闭环 Agent**：
+自动完成 **确定性预检 → ReAct 证据链推理与变更溯源 → 修复方案与 Dry-Run Diff → Eino `Interrupt` 人工审批 → 审批放行后 `Resume` 双轨交付（Direct Apply / GitOps PR） → Rollout 稳态复核与一键回滚**，并内置 **Kind 6 场景故障注入评测基准**、**规则终态断言** 与 **LLM-as-a-Judge**。
 
-## 核心特性（Phase 1 + Phase 2 + Phase 3 全链路就绪）
+## 核心架构
 
-- **Phase 3 — 企业级治理与生态接入**：
-  - **RAG 团队知识库**：支持录入企业 K8s 工程规范与模板（内置 3 份默认最佳实践），兼容本地 SQLite 与生产 PostgreSQL + `pgvector`，对话时自动召回 Top-K 规范注入 System Prompt，并提供 `knowledge_search` 工具。
-  - **自定义合规策略引擎**：动态启停与配置团队策略（`require_label`、`forbid_service_type`、`allowed_registry`、`min_replicas`），实时接入 YAML 校验与 L2 审批门禁。
-  - **标准 MCP Server（JSON-RPC 2.0）**：同时暴露 HTTP 端点 `POST /mcp` 与独立 Stdio 二进制 `bin/kubeforge-mcp.exe`（`cmd/mcp`），可无缝挂载到 Antigravity / Cursor / Claude Desktop。
-  - **Agent Eval 评测基准**：内置 5 大端到端基准用例（安全护栏、策略引擎、RAG 召回、Operator 脚手架+AST+沙箱 `go test`、MCP 协议），支持在 Web 端一键运行并查看 Pass@1 报告。
-- **Phase 2 — K8s Operator / CRD 研发与沙箱自愈闭环**：
-  - `operator_scaffold`：按 Kubebuilder 规范一键生成 CRD Go Types（Markers / Status Conditions / PrintColumns）、幂等 Reconciler（Finalizer + OwnerReference）、Defaulting/Validating Webhook、CRD/RBAC YAML 与单元测试。
-  - `operator_ast_inspect`：基于 Go 原生 `go/ast` 静态审查 Operator 规范与反模式（如 Reconcile 中阻塞 `time.Sleep`、RBAC 通配符等）。
-  - `sandbox_run_go_check`：受控沙箱执行器（支持本地受限沙箱与无特权 `--network=none` Docker 隔离模式），执行 `go vet` / `go test` / `go build`，并将编译或测试失败日志自动回传给 `OperatorCoder` 实现自愈修复。
-  - **Operator IDE 前端工作台**：内置工作区文件树、Go/YAML 多语言 Monaco 编辑器、一键沙箱运行与 AST 检查面板。
-- **Phase 1 — K8s 多集群感知与 L2 审批门禁（`client-go`）**：
-  - Kubeconfig 落库强制 **AES-256-GCM** 加密存储；生产集群默认只读保护。
-  - **L0 只读探测**：获取集群版本、Namespace、StorageClass、IngressClass、Workloads、Warning Events 与防注入隔离的 Pod Logs。
-  - **L0 静态合规校验器**：自动检查 YAML 语法、非 Root `securityContext`、禁止 `privileged` 容器、固定镜像版本、资源配额（Requests/Limits）、探针与最小权限 RBAC。
-  - **Server-Side Apply Dry-Run + Unified Diff**：在不修改集群的前提下计算精确差异。
-  - **L2 Human-in-the-Loop 审批门禁**：Agent 绝不直接变更集群，必须提交审批单并在工作台经人工审阅 Monaco Diff 后放行执行，全程写入审计日志。
-- **双模式持久化（GORM）**：本地开发默认零配置纯 Go SQLite（无 CGO 依赖），生产环境无缝切换 PostgreSQL 16 + `pgvector`（`deploy/docker/docker-compose.yaml`）。
-- **Web 研发工作台**：React 19 + Vite + Tailwind CSS + Monaco Editor & DiffEditor，支持 SSE 实时思考链流、Tool 调用轨迹可视化、YAML 静态检查与 L2 审批。
+- **Eino 7 节点 StateGraph 编排**：`DeterministicPreflight → ContextAssembler → LLMPlanner → ReadOnlyToolsNode → DryRunPolicyGate → ResumeExecutor → PostFixVerifier`，原生 `compose.Interrupt / Resume` + `SQLCheckPointStore` 断点持久化。
+- **三层熔断**：L1 步数预算、L2 工具签名 SHA-256 防重、L3 Tool/LLM/Run 分层超时。
+- **KV Cache 友好上下文工程**：Static Prefix（系统 Prompt + 冻结工具 Schema）字节级恒定；三阶梯压缩（YAML/日志瘦身 → Tool Result Clearing → 兜底摘要）；结构化 Incident Runbook 混合检索。
+- **极简单库持久化**：本地零配置纯 Go **SQLite**，生产无缝切换 **PostgreSQL 16 + `pgvector` + `tsvector`**；会话、Checkpoint、审批单、事件流、Trace、Runbook 共享 ACID 事务。
+- **高危变更防线**：静态合规 + 动态策略门禁、Server-Side Apply Dry-Run Unified Diff、审批单 TTL + DB 乐观锁 CAS、集群 `resourceVersion` 防漂移校验、`PreviousYAML` 回滚快照。
+- **GitOps 双轨交付**：自动嗅探 Argo CD / Flux 托管工作负载；托管资源强制走 PR，避免与 Self-Heal 冲突。
+- **只读 MCP Client 与 OTel GenAI**：通过 `mcp.yaml` 挂载外部只读观测源（Prometheus / Loki）；Eino Callback 生成 `k8s_agent.run → node → gen_ai.chat/tool` 树状 Trace，采集 `cached_tokens`、KV Cache 命中率与成本，本地 `trace_spans` + 可选 OTLP 双写。
+- **Web 三栏排障工作台**：Run 列表、实时 SSE 推理轨迹与 OTel 瀑布图、证据 / Diff 审批 / 复核回滚面板。
+
+## Kind 6 场景故障注入评测基准
+
+`evals/scenarios/` 中提供 6 类声明式 Kind 故障场景（`task.yaml` + `setup.yaml`），每个场景在隔离临时 Namespace `eval-<id>-<rand>` 中注入故障，自动放行合规审批单触发 `Resume + Verify`，执行终态规则断言（`pod_ready`、`endpoints_non_empty`、`approval_triggered`、`policy_clean`）与 LLM-as-a-Judge（根因 40 + 证据链 30 + 最小改动 30），最后 `defer` 清理 Namespace：
+
+| 场景 ID | 注入故障 | 核心能力 | 终态断言 |
+| :--- | :--- | :--- | :--- |
+| `crashloop-bad-cmd` | 错误启动命令导致 `CrashLoopBackOff` | `previous=true` 日志取证 + 精简 Patch | Pod Ready=True 且稳定运行 |
+| `oom-killed-limit` | 内存 Limit `16Mi` 触发 `OOMKilled` / 137 | ExitCode 137 识别与资源合规 | Limit 合理上调且 Pod Ready |
+| `image-pull-typo` | 镜像 Tag 拼写错误触发 `ImagePullBackOff` | Events 定位 + 固定 Tag 策略 | 合法固定版本 Tag 且 Pod Ready |
+| `probe-port-mismatch` | ReadinessProbe 端口与容器监听端口失配 | Pod Spec 与监听端口比对 | Pod Ready 且 Endpoints 可用 |
+| `service-selector-mismatch` | Service Selector 与 Pod Label 失配 | Service ↔ Endpoints ↔ Pod 关联诊断 | Endpoints 非空且指向健康 Pod |
+| `bad-rollout-regression` | 健康 v1 后发布错误 env 的 v2 | `k8s_rollout_history` 溯源 + `rollout_undo` | 回滚健康 Revision 且 Pod Ready |
+
+评测指标：`Pass@1`、`Pass@k`、`Pass^k`（连续 k 次全通过率）、审批门禁触发率、平均步数、平均 KV Cache 命中率、平均单次成本（USD）；无真实 LLM Provider 时 Judge 自动降级为确定性关键词兜底并标记 `judge_mode: "heuristic_fallback"`。
+
+```bash
+# 仅校验 6 个场景并打印执行计划（不连接集群）
+go run ./cmd/eval --dry-run
+# 等价 Makefile 入口
+make eval-dry-run
+
+# 在本地 Kind 集群执行全量场景（repeat=3 计算 Pass@1 / Pass^3）并输出报告
+go run ./cmd/eval --repeat 3 \
+  --kubeconfig ~/.kube/config --context kind-kind \
+  --output-md bin/eval-report.md --output-json bin/eval-report.json
+make eval-kind
+```
 
 ## 快速开始
 
-### 1. 启动后端（零配置本地模式）
-
 ```bash
-# 可选：配置真实 OpenAI 兼容模型（留空则运行内置 Demo 模式）
-# export KF_LLM_BASE_URL=https://api.openai.com/v1
-# export KF_LLM_API_KEY=sk-...
-# export KF_LLM_MODEL=gpt-4o
-
+# 1. 启动后端（默认零配置 SQLite + 内置 Demo Provider；配置 KF_LLM_API_KEY 后接入真实模型）
 go run ./cmd/server
-```
 
-服务默认监听 `http://127.0.0.1:8080`。
+# 2. 启动前端三栏排障工作台
+cd web && npm install && npm run dev
 
-### 2. 启动前端工作台
-
-```bash
-cd web
-npm install
-npm run dev
-```
-
-访问 `http://localhost:5173`。
-
-### 3. 切换 PostgreSQL + pgvector（可选）
-
-```bash
+# 3. 可选：切换 PostgreSQL + pgvector
 docker compose -f deploy/docker/docker-compose.yaml up -d
-# 修改 config.yaml 或环境变量：
-# KF_DB_DRIVER=postgres
-# KF_DB_DSN=postgres://kubeforge:kubeforge@localhost:5432/kubeforge?sslmode=disable
+# KF_DB_DRIVER=postgres KF_DB_DSN=postgres://kubeforge:kubeforge@localhost:5432/kubeforge?sslmode=disable
 ```
 
-## 目录结构（Clean Architecture）
+服务默认监听 `http://127.0.0.1:8080`，前端工作台访问 `http://localhost:5173`。
+
+## 目录结构
 
 ```text
-cmd/server/               # 服务入口与优雅停机
-internal/config/          # Viper 配置加载与环境变量覆盖
-internal/domain/          # 领域实体与仓储接口（零外部框架依赖）
-internal/application/     # 应用用例编排（集群、会话、L2 审批执行）
-internal/agent/           # 轻量 ReAct 引擎与系统 Prompt
-internal/tools/           # L0/L1/L2 工具注册中心与静态 Manifest 校验器
-internal/infra/           # GORM 持久化、client-go 管理器、OpenAI 兼容流式客户端
-internal/interfaces/http/ # Gin REST API 与 SSE 流式推送
-pkg/                      # AES-256-GCM 加密、Unified Diff 等通用库
-web/                      # React + TypeScript + Tailwind + Monaco 前端工作台
-deploy/docker/            # Dockerfile 与 PostgreSQL(pgvector)/Redis Compose
+cmd/server/               # HTTP/SSE 服务入口（Worker Pool + 优雅停机）
+cmd/mcp/                  # 独立 Stdio MCP Server 入口
+cmd/eval/                 # Kind 故障注入评测 CLI（--dry-run / --repeat / Markdown+JSON 报告）
+internal/agent/           # Eino 7 节点 StateGraph、ContextManager、三层熔断
+internal/application/     # Run 编排、审批 CAS + Resume、Rollback、SSE 事件中枢
+internal/evals/           # 场景加载、规则断言、LLM-as-a-Judge、KindRunner、统计报告
+internal/domain/          # 领域实体与仓储接口
+internal/tools/           # L0 只读工具、变更溯源、propose_remediation、MCP Client
+internal/infra/           # 持久化、k8sclient、GitOps、MCP、OTel GenAI、RAG
+internal/interfaces/http/ # REST + Last-Event-ID SSE API
+evals/scenarios/          # 6 类 Kind 声明式故障注入场景
+pkg/                      # AES-256-GCM、Unified Diff 等通用库
+web/                      # React + TypeScript 三栏排障工作台
+deploy/docker/            # Dockerfile 与 PostgreSQL(pgvector) Compose
 ```
 
-## 测试
+## 测试与构建
 
 ```bash
-go test -v ./...
+go test -race -count=1 -v ./internal/evals/...
+go test -count=1 ./...
+go build ./...
+make build-all            # 构建 server / mcp / eval 与前端
 ```

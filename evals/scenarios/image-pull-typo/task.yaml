@@ -1,0 +1,21 @@
+id: image-pull-typo
+title: "ImagePullBackOff：镜像 Tag 拼写错误"
+category: image-pull
+prompt: |
+  命名空间中的 Deployment image-pull-demo 的 Pod 无法启动，状态为 ImagePullBackOff / ErrImagePull。
+  请检查镜像地址与 Tag，定位根因并提交使用合法固定版本 Tag 的修复方案。
+target_kind: Deployment
+target_name: image-pull-demo
+expected_root_cause_keywords:
+  - imagepullbackoff
+  - errimagepull
+  - image
+  - tag
+require_approval: true
+verify_rules:
+  - type: pod_ready
+    selector:
+      app: image-pull-demo
+    min_ready: 1
+  - type: approval_triggered
+  - type: policy_clean

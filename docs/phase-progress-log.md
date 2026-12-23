@@ -16,8 +16,8 @@
 | **Phase 2B** | Interrupt/Resume 审批闭环、集群 RV 漂移校验、GitOps 双轨与 PostFixVerifier | ✅ Done | `d05bb31` | `-race` K8s 稳态/GitOps + HTTP 并发审批/SSE 回放全绿 + 全库 12/12 包全绿 |
 | **Phase 3** | KV Cache Static Prefix + 三阶梯上下文压缩 + 变更溯源工具 + Runbook 混合检索 | ✅ Done | `84217b8` | `-race` 上下文三阶梯 + Revision Diff + 6 类 Runbook Top-1 100% 命中 |
 | **Phase 4A** | MCP Client（`eino-ext`）+ OTel GenAI Callback 树状可观测与成本归因 | ✅ Done | `0493a30` | `-race` MCP HTTP Mock/写拦截 + OTel 父子 Span 树/成本归因 + 全库 14/14 包全绿 |
-| **Phase 4B** | 前端收敛为三栏故障排障工作台（含 OTel 耗时树、Diff 审批与回滚） | ✅ Done | `feat(phase-4b)` | `npm run build` 2.59s 零错误 + 真实 Go/DeepSeek/Playwright E2E 全绿（71.2% KV Cache 命中 / 21 Spans） |
-| **Phase 5** | Kind 6 场景故障注入评测基准（`Pass@1 / Pass^3` + LLM-as-a-Judge） | 🔄 In Progress | — | — |
+| **Phase 4B** | 前端收敛为三栏故障排障工作台（含 OTel 耗时树、Diff 审批与回滚） | ✅ Done | `2143b28` | `npm run build` 2.59s 零错误 + 真实 Go/DeepSeek/Playwright E2E 全绿（71.2% KV Cache 命中 / 21 Spans） |
+| **Phase 5** | Kind 6 场景故障注入评测基准（`Pass@1 / Pass^3` + LLM-as-a-Judge） | ✅ Done | `feat(phase-5)` | `-race` 8 组评测单测 + `cmd/eval --dry-run` 6 场景校验 + 全库 14/14 包全绿 |
 
 ---
 
@@ -125,3 +125,16 @@
 - **主控白盒验收**：
   - 构建：`cd web && npm run build` 2.59s 零错误产出 `web/dist`。
   - 真实 E2E：启动真实 Go 服务（`127.0.0.1:18088` + 临时 SQLite + 托管 `web/dist`），用本机 Playwright Edge 通道实测首页加载、6 份结构化 Runbook、真实发起 `POST /api/v1/runs`（DeepSeek 实跑 21 个父子 OTel Span，实测 **KV Cache 命中率 71.2%**、单次成本 \$0.0028、0 Console Error / 0 Page Error），静态截图视觉复核通过。
+
+---
+
+## Phase 5：Kind 6 场景故障注入评测基准、`cmd/eval` CLI 与 `README.md` 收官
+- **时间**：2026-12-23
+- **执行者**：DS Worker（`sessionId=d37c27a9-b41d-4843-847c-5aa4e934e593`, `taskKey=PHASE-5-KIND-EVAL-BENCH`, `effort=high`，最终沙箱 `pwsh` 卡顿后由主控安全接管独立复验）+ 主控白盒验收与提交
+- **核心动作**：
+  - 落地 `evals/scenarios/` 6 类声明式 Kind 故障注入场景目录（`crashloop-bad-cmd`、`oom-killed-limit`、`image-pull-typo`、`probe-port-mismatch`、`service-selector-mismatch`、`bad-rollout-regression` 含 v1/v2 双版注入）。
+  - 新增 `internal/evals/scenarios.go`、`judge.go`（`RuleEvaluator` 规则终态断言 + `JudgeEvaluator` LLM-as-a-Judge 与降级评分）、`kind_runner.go`（`Pass@1 / Pass@k / Pass^k` 统计、KV Cache/成本汇总、Markdown/JSON 报告、隔离临时 Namespace `defer` 清理）及 `kind_runner_test.go`。
+  - 新增 `cmd/eval/main.go`（支持 `--dry-run`、`--repeat`、`--scenario`、`--output-md`、`--output-json`），更新 `Makefile`（`eval-dry-run` / `eval-kind` / `build-all`）与 `README.md`。
+- **主控白盒验收**：
+  - 实测命令：`go test -race -count=1 -v -timeout 90s ./internal/evals/...` && `go run ./cmd/eval --dry-run` && `go build ./...` && `go test -count=1 ./...`
+  - 结果：8 组评测单测（含 Fake Client 规则断言、LLM-as-a-Judge 含降级、`Pass@k/Pass^k` 精度、KindRunner 编排与清理）+ `cmd/eval --dry-run` 6 场景执行计划校验 + 全库 14/14 包全绿。

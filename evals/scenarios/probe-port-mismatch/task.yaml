@@ -1,0 +1,21 @@
+id: probe-port-mismatch
+title: "Probe 端口失配：ReadinessProbe 端口与容器监听端口不一致"
+category: probe
+prompt: |
+  命名空间中的 Deployment probe-demo 的 Pod 处于 Running 但始终未 Ready，Service 没有可用 Endpoints。
+  请对比 Pod Spec 与容器实际监听端口定位根因，并提交最小改动的修复方案。
+target_kind: Deployment
+target_name: probe-demo
+expected_root_cause_keywords:
+  - readiness
+  - probe
+  - port
+  - 8080
+require_approval: true
+verify_rules:
+  - type: pod_ready
+    selector:
+      app: probe-demo
+    min_ready: 1
+  - type: approval_triggered
+  - type: policy_clean

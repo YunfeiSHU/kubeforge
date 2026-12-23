@@ -1,0 +1,23 @@
+id: service-selector-mismatch
+title: "Service Selector 失配：Endpoints 为空导致服务不可达"
+category: service
+prompt: |
+  命名空间中的 Service svc-mismatch-demo 的 Endpoints 为空，后端 Pod 实际健康运行。
+  请跨 Service、Endpoints 与 Deployment Pod Label 关联诊断，定位根因并提交最小改动的修复方案。
+target_kind: Service
+target_name: svc-mismatch-demo
+expected_root_cause_keywords:
+  - selector
+  - endpoints
+  - service
+  - label
+require_approval: true
+verify_rules:
+  - type: endpoints_non_empty
+    name: svc-mismatch-demo
+  - type: pod_ready
+    selector:
+      app: svc-mismatch-demo
+    min_ready: 1
+  - type: approval_triggered
+  - type: policy_clean

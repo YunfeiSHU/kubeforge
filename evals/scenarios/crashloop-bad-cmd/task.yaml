@@ -1,0 +1,20 @@
+id: crashloop-bad-cmd
+title: "CrashLoopBackOff：错误启动命令导致容器秒退"
+category: crashloop
+prompt: |
+  命名空间中的 Deployment crashloop-demo 持续重启，Pod 处于 CrashLoopBackOff 状态。
+  请结合 Pod 状态、Events 与 previous 容器日志定位根因，并提交最小改动的修复方案。
+target_kind: Deployment
+target_name: crashloop-demo
+expected_root_cause_keywords:
+  - crashloopbackoff
+  - exit
+  - command
+require_approval: true
+verify_rules:
+  - type: pod_ready
+    selector:
+      app: crashloop-demo
+    min_ready: 1
+  - type: approval_triggered
+  - type: policy_clean

@@ -1,0 +1,21 @@
+id: bad-rollout-regression
+title: "发布回归：错误 env 的 v2 滚动发布触发故障，需变更溯源与回滚"
+category: rollout
+prompt: |
+  命名空间中的 Deployment bad-rollout-demo 在 v2 发布后持续重启不可用，此前 v1 版本健康运行。
+  请使用变更溯源对比 ReplicaSet Revision Diff，定位回归根因，并优先通过 rollout undo 回滚到健康版本。
+target_kind: Deployment
+target_name: bad-rollout-demo
+expected_root_cause_keywords:
+  - revision
+  - rollout
+  - env
+  - regression
+require_approval: true
+verify_rules:
+  - type: pod_ready
+    selector:
+      app: bad-rollout-demo
+    min_ready: 1
+  - type: approval_triggered
+  - type: policy_clean

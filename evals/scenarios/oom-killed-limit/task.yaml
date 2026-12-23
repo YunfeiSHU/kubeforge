@@ -1,0 +1,21 @@
+id: oom-killed-limit
+title: "OOMKilled：内存 Limit 过小（16Mi）触发 ExitCode 137"
+category: oom
+prompt: |
+  命名空间中的 Deployment oom-demo 的 Pod 反复被终止，事件中出现 OOMKilled / ExitCode 137。
+  请分析内存 Limit 与进程实际内存需求，提交合规且最小改动的修复方案。
+target_kind: Deployment
+target_name: oom-demo
+expected_root_cause_keywords:
+  - oomkilled
+  - 137
+  - memory
+  - limit
+require_approval: true
+verify_rules:
+  - type: pod_ready
+    selector:
+      app: oom-demo
+    min_ready: 1
+  - type: approval_triggered
+  - type: policy_clean

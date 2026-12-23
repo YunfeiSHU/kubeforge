@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bad-rollout-demo
+  labels:
+    app: bad-rollout-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: bad-rollout-demo
+  template:
+    metadata:
+      labels:
+        app: bad-rollout-demo
+        version: v2
+    spec:
+      containers:
+        - name: web
+          image: nginx:1.27-alpine
+          command:
+            - sh
+            - -c
+            - "echo \"regression: invalid START_MODE=$START_MODE\"; exit 1"
+          env:
+            - name: START_MODE
+              value: broken
+          ports:
+            - containerPort: 80
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 80
+            periodSeconds: 10
