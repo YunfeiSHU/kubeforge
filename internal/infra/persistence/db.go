@@ -68,6 +68,7 @@ type ApprovalModel struct {
 	ClusterID             string     `gorm:"size:64;index"`
 	RunID                 *string    `gorm:"size:64;uniqueIndex:uniq_run_step"`
 	StepSeq               *int       `gorm:"uniqueIndex:uniq_run_step"`
+	InterruptID           string     `gorm:"size:255"`
 	Version               int        `gorm:"default:1"`
 	Action                string     `gorm:"size:64;not null"`
 	Namespace             string     `gorm:"size:128"`

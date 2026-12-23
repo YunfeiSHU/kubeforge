@@ -92,6 +92,14 @@ func NewRouterWithOptions(svc *application.Service, opts RouterOptions) *gin.Eng
 		api.GET("/approvals/pending", h.listPendingApprovals)
 		api.POST("/approvals/:id/approve", h.approveRequest)
 		api.POST("/approvals/:id/reject", h.rejectRequest)
+		api.POST("/approvals/:id/rollback", h.rollbackApproval)
+
+		// Phase 2B Incident Runs & Last-Event-ID SSE
+		api.POST("/runs", h.startRun)
+		api.GET("/runs", h.listRuns)
+		api.GET("/runs/:id", h.getRun)
+		api.GET("/runs/:id/stream", h.streamRunEvents)
+		api.GET("/runs/:id/trace", h.getRunTrace)
 
 		// Audit Logs
 		api.GET("/audit-logs", h.listAuditLogs)
@@ -405,6 +413,120 @@ func (h *Handler) rejectRequest(c *gin.Context) {
 	c.JSON(http.StatusOK, approval)
 }
 
+func (h *Handler) rollbackApproval(c *gin.Context) {
+	var req struct {
+		Comment string `json:"comment"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	approval, err := h.svc.RollbackApproval(c.Request.Context(), c.Param("id"), req.Comment)
+	if err != nil {
+		if approval != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"approval": approval, "error": err.Error()})
+			return
+		}
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, approval)
+}
+
+func (h *Handler) startRun(c *gin.Context) {
+	var in application.StartRunInput
+	if err := c.ShouldBindJSON(&in); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	run, deduplicated, err := h.svc.StartIncidentRun(c.Request.Context(), in)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	status := http.StatusCreated
+	if deduplicated {
+		status = http.StatusOK
+	}
+	c.JSON(status, gin.H{
+		"run_id":       run.ID,
+		"deduplicated": deduplicated,
+		"run":          run,
+	})
+}
+
+func (h *Handler) listRuns(c *gin.Context) {
+	items, err := h.svc.ListRuns(c.Request.Context())
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"runs": items})
+}
+
+func (h *Handler) getRun(c *gin.Context) {
+	run, err := h.svc.GetRun(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, run)
+}
+
+func (h *Handler) streamRunEvents(c *gin.Context) {
+	afterSeq := int64(0)
+	raw := strings.TrimSpace(c.GetHeader("Last-Event-ID"))
+	if raw == "" {
+		raw = strings.TrimSpace(c.Query("after_seq"))
+	}
+	if raw != "" {
+		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed >= 0 {
+			afterSeq = parsed
+		}
+	}
+	events, err := h.svc.SubscribeRunEvents(c.Request.Context(), c.Param("id"), afterSeq)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.Header("Content-Type", "text/event-stream")
+	c.Header("Cache-Control", "no-cache")
+	c.Header("Connection", "keep-alive")
+	c.Header("X-Accel-Buffering", "no")
+	flusher, ok := c.Writer.(http.Flusher)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "streaming unsupported"})
+		return
+	}
+	for {
+		select {
+		case <-c.Request.Context().Done():
+			return
+		case ev, ok := <-events:
+			if !ok {
+				return
+			}
+			if ev == nil {
+				continue
+			}
+			data := strings.TrimSpace(ev.PayloadJSON)
+			if data == "" {
+				data = "{}"
+			}
+			if _, err := fmt.Fprintf(c.Writer, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.EventType, data); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+func (h *Handler) getRunTrace(c *gin.Context) {
+	trace, err := h.svc.GetRunTrace(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, trace)
+}
+
 func (h *Handler) listAuditLogs(c *gin.Context) {
 	limit, _ := strconv.Atoi(c.Query("limit"))
 	logs, err := h.svc.ListAuditLogs(c.Request.Context(), limit)
@@ -542,6 +664,8 @@ func writeErr(c *gin.Context, err error) {
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 	case errors.Is(err, domain.ErrForbidden):
 		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+	case errors.Is(err, domain.ErrConflict), errors.Is(err, domain.ErrApprovalExpired):
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 	case errors.Is(err, domain.ErrInvalidInput), errors.Is(err, domain.ErrApprovalNotReady):
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 	default:

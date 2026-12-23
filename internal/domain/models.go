@@ -106,6 +106,7 @@ type ApprovalRequest struct {
 	ClusterID             string         `json:"cluster_id"`
 	RunID                 string         `json:"run_id,omitempty"`
 	StepSeq               int            `json:"step_seq,omitempty"`
+	InterruptID           string         `json:"interrupt_id,omitempty"`
 	Version               int            `json:"version"`
 	Action                string         `json:"action"` // e.g., "k8s_apply_manifest"
 	Namespace             string         `json:"namespace"`
@@ -138,6 +139,7 @@ type ApprovalTransitionPatch struct {
 	ExecutionOutput string
 	PRURL           string
 	RollbackStatus  string
+	InterruptID     string
 }
 
 // AuditLog records every L0/L1/L2 action and approval decision for traceability.

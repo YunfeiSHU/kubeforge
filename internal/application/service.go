@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -33,6 +34,17 @@ type Service struct {
 	k8sMgr    *k8sclient.Manager
 	engine    *agent.Engine
 	cipher    *crypto.Cipher
+
+	// Phase 2B incident runtime dependencies.
+	runs        domain.RunRepository
+	runEvents   domain.RunEventRepository
+	traces      domain.TraceSpanRepository
+	checkpoints domain.CheckPointStore
+	incident    IncidentRunner
+	runHub      *RunEventHub
+	runQueue    chan runJob
+	runStartMu  sync.Mutex
+	rollback    RollbackExecutor
 }
 
 func NewService(
@@ -363,6 +375,9 @@ func (s *Service) ApproveAndExecuteWithOptions(ctx context.Context, approvalID, 
 	if err != nil {
 		return nil, err
 	}
+	if req.RunID != "" && s.incident != nil {
+		return s.approveIncidentRun(ctx, req, comment)
+	}
 	if req.Status != domain.ApprovalPending {
 		return nil, domain.ErrApprovalNotReady
 	}
@@ -469,6 +484,9 @@ func (s *Service) RejectApproval(ctx context.Context, approvalID, comment string
 	if err != nil {
 		return nil, err
 	}
+	if req.RunID != "" && s.incident != nil {
+		return s.rejectIncidentRun(ctx, req, comment)
+	}
 	claimed, err := s.approvals.ClaimPending(ctx, approvalID, domain.ApprovalRejected, comment)
 	if err != nil {
 		return nil, err
@@ -491,6 +509,18 @@ func (s *Service) RejectApproval(ctx context.Context, approvalID, comment string
 		CreatedAt: time.Now(),
 	})
 	return req, nil
+}
+
+// ApproveRequest is the canonical service entrypoint for approving an approval request.
+// Legacy approvals without a RunID keep using direct manifest apply/GitOps delivery;
+// incident approvals perform TTL + CAS + Eino Resume.
+func (s *Service) ApproveRequest(ctx context.Context, approvalID, comment string) (*domain.ApprovalRequest, error) {
+	return s.ApproveAndExecuteWithOptions(ctx, approvalID, comment, false)
+}
+
+// RejectRequest is the canonical service entrypoint for rejecting an approval request.
+func (s *Service) RejectRequest(ctx context.Context, approvalID, comment string) (*domain.ApprovalRequest, error) {
+	return s.RejectApproval(ctx, approvalID, comment)
 }
 
 func (s *Service) ListAuditLogs(ctx context.Context, limit int) ([]*domain.AuditLog, error) {

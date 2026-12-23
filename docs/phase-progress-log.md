@@ -12,9 +12,9 @@
 | **Phase 0** | Git 基线建仓、备份标签与设计 RFC 落盘 | ✅ Done | `archive/pre-eino-platform` | 基线 `go test ./...` 全绿 |
 | **Phase 1A** | 仓库安全瘦身（剥离 Operator/Sandbox/Helm，保留 GitOps） | ✅ Done | `6614646` | `go build` & `go test -count=1 ./...` 11/11 包全绿 |
 | **Phase 1B** | 单库底座升级（Runs/Events/CheckPointStore/Spans/CAS Approval） | ✅ Done | `b02d46c` | `-race` 6 组并发/幂等单测 + 全库 12/12 包全绿 |
-| **Phase 2A** | 引入 CloudWeGo Eino、LLM 适配与 7 节点 StateGraph 核心编排 | ✅ Done | `feat(phase-2a)` | `-race` 14 组 Eino 图/中断恢复/熔断单测 + 全库 12/12 包全绿 |
-| **Phase 2B** | Interrupt/Resume 审批闭环、集群 RV 漂移校验、GitOps 双轨与 PostFixVerifier | 🔄 In Progress | — | — |
-| **Phase 3** | KV Cache Static Prefix + 三阶梯上下文压缩 + 变更溯源工具 + Runbook 混合检索 | ⏳ Pending | — | — |
+| **Phase 2A** | 引入 CloudWeGo Eino、LLM 适配与 7 节点 StateGraph 核心编排 | ✅ Done | `1774569` | `-race` 14 组 Eino 图/中断恢复/熔断单测 + 全库 12/12 包全绿 |
+| **Phase 2B** | Interrupt/Resume 审批闭环、集群 RV 漂移校验、GitOps 双轨与 PostFixVerifier | ✅ Done | `feat(phase-2b)` | `-race` K8s 稳态/GitOps + HTTP 并发审批/SSE 回放全绿 + 全库 12/12 包全绿 |
+| **Phase 3** | KV Cache Static Prefix + 三阶梯上下文压缩 + 变更溯源工具 + Runbook 混合检索 | 🔄 In Progress | — | — |
 | **Phase 4** | MCP Client（`eino-ext`）+ OTel GenAI Callback 可观测 + 三栏前端收敛 | ⏳ Pending | — | — |
 | **Phase 5** | Kind 6 场景故障注入评测基准（`Pass@1 / Pass^3` + LLM-as-a-Judge） | ⏳ Pending | — | — |
 
@@ -69,3 +69,18 @@
   - 结构审查：确认 7 节点真实 Eino Graph 拓扑（`preflight` / `context_assemble` / `llm_planner` / `readonly_tools` / `policy_gate` / `resume_exec` / `postfix_verify`），Static System Prompt 零动态变量。
   - 实测命令：`go test -race -count=1 ./internal/infra/llm/... ./internal/agent/...` && `go build ./...` && `go test -count=1 ./...`
   - 结果：14 组核心单测（含跨实例重启恢复、审批拒绝自愈、RV 漂移中止、GitOps 双轨、三层熔断、策略违规自愈、回滚快照、Rollout Undo）+ `-race` + 全库 12/12 包全绿。
+
+---
+
+## Phase 2B：K8s 稳态复核、异步 Worker、`Last-Event-ID` SSE 与 CAS 审批恢复/回滚
+- **时间**：2026-12-23
+- **执行者**：DS Worker（`sessionId=38872f06-ebae-4a79-8398-bf4b3241fc9a`, `taskKey=PHASE-2B-RUNTIME-HTTP`, `effort=high`，260k 触发主控浓缩止损接管验收）+ 主控白盒验收与提交
+- **核心动作**：
+  - 持久化层为 `ApprovalRequest` / `ApprovalModel` 补齐 `InterruptID` 持久化，确保跨进程重启后精准恢复 Eino 中断点。
+  - 新增 `internal/infra/k8sclient/incident.go` 及 `incident_test.go`：实现 `DetectGitOpsOwner`（Argo CD / Flux）、`StripNoisyManifestFields`、`GetResourceVersion`、`DryRunDiffWithMetadata`、`RolloutUndo`、`VerifyWorkloadSteadyState`。
+  - 新增 `internal/application/incident_service.go` 与 `incident_adapters.go`：实现 `RunEventHub`（DB 持久化 + `Last-Event-ID` 回放 + 实时扇出）、Worker Pool 异步运行、同工作负载 In-flight 去重、CAS 审批 Resume、一键回滚 `RollbackApproval` 与后台 TTL 清理协程。
+  - 升级 `internal/interfaces/http/router.go` 与 `cmd/server/main.go`：接入 `/api/v1/runs/*`（含 `Last-Event-ID` SSE 与 `/trace`）和 `/api/v1/approvals/:id/rollback`，完成全链路装配；新增 `internal/interfaces/http/incident_runs_test.go`。
+- **主控白盒验收**：
+  - 清理临时 `.gocache/`，核查边界无越界改动（`web/`、`docs/`、`internal/infra/gitops/` 完好）。
+  - 实测命令：`go test -race -count=1 -v -timeout 90s ./internal/infra/k8sclient/... ./internal/interfaces/http/...` && `go build ./...` && `go test -count=1 ./...`
+  - 结果：`TestDetectGitOpsOwner`、`TestStripNoisyManifestFields`、`TestVerifyWorkloadSteadyStateSuccess`、`TestVerifyWorkloadSteadyStateFailsOnRestartCountIncrease`、`TestIncidentRunInFlightDeduplication`、`TestIncidentRunStreamLastEventIDReplay`、`TestIncidentInterruptConcurrentApproveOnlyOneWinsAndResumes`、`TestIncidentApprovalRollbackWritesStatusAndAudit` 及全库 12/12 包全绿。

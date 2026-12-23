@@ -682,11 +682,16 @@ func (m *Manager) GetPodLogs(ctx context.Context, c *domain.Cluster, namespace, 
 }
 
 type DryRunResult struct {
-	Success       bool     `json:"success"`
-	PreviousYAML  string   `json:"previous_yaml"`
-	ProjectedYAML string   `json:"projected_yaml"`
-	UnifiedDiff   string   `json:"unified_diff"`
-	Messages      []string `json:"messages"`
+	Success               bool     `json:"success"`
+	PreviousYAML          string   `json:"previous_yaml"`
+	ProjectedYAML         string   `json:"projected_yaml"`
+	UnifiedDiff           string   `json:"unified_diff"`
+	Messages              []string `json:"messages"`
+	TargetKind            string   `json:"target_kind,omitempty"`
+	TargetName            string   `json:"target_name,omitempty"`
+	TargetNamespace       string   `json:"target_namespace,omitempty"`
+	TargetResourceVersion string   `json:"target_resource_version,omitempty"`
+	GitOpsManagedBy       string   `json:"gitops_managed_by,omitempty"`
 }
 
 // DryRunAndDiff runs Server-Side Apply Dry-Run against the target cluster and produces a unified diff.
@@ -770,9 +775,21 @@ func (m *Manager) applyInternal(ctx context.Context, b *clusterBundle, c *domain
 		existing, getErr := dr.Get(ctx, obj.GetName(), metav1.GetOptions{})
 		if getErr == nil && existing != nil {
 			prevDocs = append(prevDocs, sanitizeForDiff(existing))
+			res.TargetResourceVersion = existing.GetResourceVersion()
+			if owner := DetectGitOpsOwner(existing); owner != "" {
+				res.GitOpsManagedBy = owner
+			}
 		} else if getErr != nil && !apierrors.IsNotFound(getErr) {
 			return nil, fmt.Errorf("get existing %s/%s: %w", gvk.Kind, obj.GetName(), getErr)
+		} else if owner := DetectGitOpsOwner(&obj); owner != "" {
+			res.GitOpsManagedBy = owner
 		}
+		res.TargetKind = gvk.Kind
+		if res.TargetKind == "" {
+			res.TargetKind = obj.GetKind()
+		}
+		res.TargetName = obj.GetName()
+		res.TargetNamespace = targetNS
 
 		patchBytes, err := json.Marshal(&obj)
 		if err != nil {
@@ -816,6 +833,14 @@ func dryRunLabel(dryRun bool) string {
 func sanitizeForDiff(obj *unstructured.Unstructured) string {
 	cp := obj.DeepCopy()
 	unstructured.RemoveNestedField(cp.Object, "metadata", "managedFields")
+	if annotations, found, _ := unstructured.NestedMap(cp.Object, "metadata", "annotations"); found && annotations != nil {
+		delete(annotations, "kubectl.kubernetes.io/last-applied-configuration")
+		if len(annotations) == 0 {
+			unstructured.RemoveNestedField(cp.Object, "metadata", "annotations")
+		} else {
+			_ = unstructured.SetNestedMap(cp.Object, annotations, "metadata", "annotations")
+		}
+	}
 	unstructured.RemoveNestedField(cp.Object, "metadata", "resourceVersion")
 	unstructured.RemoveNestedField(cp.Object, "metadata", "uid")
 	unstructured.RemoveNestedField(cp.Object, "metadata", "generation")

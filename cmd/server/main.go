@@ -15,6 +15,7 @@ import (
 	"github.com/kubeforge/k8s-dev-agent/internal/application"
 	"github.com/kubeforge/k8s-dev-agent/internal/config"
 	"github.com/kubeforge/k8s-dev-agent/internal/evals"
+	"github.com/kubeforge/k8s-dev-agent/internal/infra/gitops"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/k8sclient"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/llm"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/mcp"
@@ -53,6 +54,10 @@ func main() {
 	auditRepo := persistence.AuditRepo{Store: store}
 	knowledgeRepo := persistence.KnowledgeRepo{Store: store}
 	policyRepo := persistence.PolicyRepo{Store: store}
+	runRepo := persistence.RunRepo{Store: store}
+	runEventRepo := persistence.RunEventRepo{Store: store}
+	traceRepo := persistence.TraceSpanRepo{Store: store}
+	checkpointStore := persistence.NewSQLCheckPointStore(store)
 
 	// Phase 3/4D: Seed default enterprise K8s knowledge docs & compliance policies
 	bootCtx := context.Background()
@@ -85,6 +90,33 @@ func main() {
 	evalSuite.SetProvider(llmProvider)
 	evalSuite.SetMaxIterations(cfg.Agent.MaxIterations)
 
+	// Phase 2B: assemble the real Eino IncidentRunner runtime.
+	runHub := application.NewRunEventHub(runEventRepo)
+	gitopsDeliverer := gitops.NewDeliverer(cipher)
+	incidentAdapter := application.NewIncidentRuntimeAdapter(
+		k8sMgr,
+		clusterRepo,
+		policyRepo,
+		approvalRepo,
+		retriever,
+		registry,
+		gitopsDeliverer,
+	)
+	incidentRunner, err := agent.NewIncidentRunner(agent.IncidentDeps{
+		ChatModel:   llm.NewEinoChatModelAdapter(llmProvider),
+		Preflight:   incidentAdapter,
+		Tools:       incidentAdapter,
+		Policy:      incidentAdapter,
+		Remediation: incidentAdapter,
+		Approvals:   approvalRepo,
+		Events:      runHub,
+		Config:      agent.DefaultCircuitBreakerConfig(),
+	}, checkpointStore)
+	if err != nil {
+		logger.Error("failed to initialize incident runner", "error", err)
+		os.Exit(1)
+	}
+
 	svc := application.NewService(
 		clusterRepo,
 		sessionRepo,
@@ -96,6 +128,11 @@ func main() {
 		cipher,
 	)
 	svc.ConfigurePhase3(knowledgeRepo, policyRepo, retriever, mcpServer, evalSuite)
+	svc.SetRunEventHub(runHub)
+	svc.AttachIncidentRuntime(runRepo, runEventRepo, traceRepo, checkpointStore, incidentRunner)
+	cleanerCtx, cleanerCancel := context.WithCancel(context.Background())
+	defer cleanerCancel()
+	svc.StartExpiryCleaner(cleanerCtx, time.Minute)
 
 	router := httpiface.NewRouterWithOptions(svc, httpiface.RouterOptions{
 		ProviderName:       llmProvider.Name(),

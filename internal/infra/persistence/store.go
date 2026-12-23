@@ -272,8 +272,32 @@ func (s *Store) UpdateApproval(ctx context.Context, a *domain.ApprovalRequest) e
 		"status":           string(a.Status),
 		"reviewer_comment": a.ReviewerComment,
 		"execution_output": a.ExecutionOutput,
+		"pr_url":           a.PRURL,
+		"rollback_status":  a.RollbackStatus,
+		"interrupt_id":     a.InterruptID,
 		"updated_at":       a.UpdatedAt,
 	}).Error
+}
+
+// SetApprovalInterruptID updates only the interrupt_id anchor without touching status/version.
+func (s *Store) SetApprovalInterruptID(ctx context.Context, id, interruptID string) error {
+	tx := s.db.WithContext(ctx).Model(&ApprovalModel{}).Where("id = ?", id).Updates(map[string]any{
+		"interrupt_id": interruptID,
+		"updated_at":   time.Now().UTC(),
+	})
+	if tx.Error != nil {
+		return tx.Error
+	}
+	if tx.RowsAffected == 0 {
+		var count int64
+		if err := s.db.WithContext(ctx).Model(&ApprovalModel{}).Where("id = ?", id).Count(&count).Error; err != nil {
+			return err
+		}
+		if count == 0 {
+			return domain.ErrNotFound
+		}
+	}
+	return nil
 }
 
 const defaultApprovalTTL = 30 * time.Minute
@@ -386,6 +410,9 @@ func (s *Store) TransitionApprovalStatusCAS(ctx context.Context, id string, expe
 	if patch.RollbackStatus != "" {
 		updates["rollback_status"] = patch.RollbackStatus
 	}
+	if patch.InterruptID != "" {
+		updates["interrupt_id"] = patch.InterruptID
+	}
 
 	tx := s.db.WithContext(ctx).Model(&ApprovalModel{}).
 		Where("id = ? AND status = ? AND version = ?", id, string(fromStatus), expectedVersion).
@@ -436,6 +463,7 @@ func approvalToModel(a *domain.ApprovalRequest) ApprovalModel {
 		ClusterID:             a.ClusterID,
 		RunID:                 runID,
 		StepSeq:               stepSeq,
+		InterruptID:           a.InterruptID,
 		Version:               a.Version,
 		Action:                a.Action,
 		Namespace:             a.Namespace,
@@ -487,6 +515,7 @@ func toDomainApproval(m *ApprovalModel) *domain.ApprovalRequest {
 		ClusterID:             m.ClusterID,
 		RunID:                 runID,
 		StepSeq:               stepSeq,
+		InterruptID:           m.InterruptID,
 		Version:               version,
 		Action:                m.Action,
 		Namespace:             m.Namespace,
@@ -620,6 +649,9 @@ func (r ApprovalRepo) TransitionStatusCAS(ctx context.Context, id string, expect
 }
 func (r ApprovalRepo) ExpirePending(ctx context.Context, now time.Time) (int64, error) {
 	return r.ExpirePendingApprovals(ctx, now)
+}
+func (r ApprovalRepo) SetInterruptID(ctx context.Context, id, interruptID string) error {
+	return r.SetApprovalInterruptID(ctx, id, interruptID)
 }
 
 type AuditRepo struct{ *Store }

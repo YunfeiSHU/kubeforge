@@ -1,0 +1,450 @@
+package application
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	sigsyaml "sigs.k8s.io/yaml"
+
+	"github.com/kubeforge/k8s-dev-agent/internal/agent"
+	"github.com/kubeforge/k8s-dev-agent/internal/domain"
+	"github.com/kubeforge/k8s-dev-agent/internal/infra/gitops"
+	"github.com/kubeforge/k8s-dev-agent/internal/infra/k8sclient"
+	"github.com/kubeforge/k8s-dev-agent/internal/infra/rag"
+	"github.com/kubeforge/k8s-dev-agent/internal/tools"
+	"github.com/kubeforge/k8s-dev-agent/internal/tools/manifest"
+)
+
+// IncidentRuntimeAdapter adapts existing K8s/Policy/GitOps/RAG implementations to the
+// dependency interfaces consumed by the Eino incident StateGraph.
+type IncidentRuntimeAdapter struct {
+	k8sMgr    *k8sclient.Manager
+	clusters  domain.ClusterRepository
+	policies  domain.PolicyRepository
+	approvals domain.ApprovalRepository
+	retriever *rag.Retriever
+	registry  *tools.Registry
+	deliverer *gitops.Deliverer
+}
+
+var (
+	_ agent.PreflightFetcher     = (*IncidentRuntimeAdapter)(nil)
+	_ agent.ReadOnlyToolExecutor = (*IncidentRuntimeAdapter)(nil)
+	_ agent.DryRunPolicyChecker  = (*IncidentRuntimeAdapter)(nil)
+	_ agent.RemediationExecutor  = (*IncidentRuntimeAdapter)(nil)
+)
+
+func NewIncidentRuntimeAdapter(
+	k8sMgr *k8sclient.Manager,
+	clusters domain.ClusterRepository,
+	policies domain.PolicyRepository,
+	approvals domain.ApprovalRepository,
+	retriever *rag.Retriever,
+	registry *tools.Registry,
+	deliverer *gitops.Deliverer,
+) *IncidentRuntimeAdapter {
+	return &IncidentRuntimeAdapter{
+		k8sMgr:    k8sMgr,
+		clusters:  clusters,
+		policies:  policies,
+		approvals: approvals,
+		retriever: retriever,
+		registry:  registry,
+		deliverer: deliverer,
+	}
+}
+
+func (a *IncidentRuntimeAdapter) resolveCluster(ctx context.Context, clusterID string) (*domain.Cluster, error) {
+	if a.clusters == nil {
+		return nil, fmt.Errorf("cluster repository not configured")
+	}
+	id := strings.TrimSpace(clusterID)
+	if id == "" {
+		return nil, fmt.Errorf("%w: cluster_id is required", domain.ErrInvalidInput)
+	}
+	if c, err := a.clusters.GetByID(ctx, id); err == nil {
+		return c, nil
+	}
+	if all, err := a.clusters.List(ctx); err == nil {
+		for _, c := range all {
+			if strings.EqualFold(c.Name, id) || strings.EqualFold(c.ContextName, id) {
+				return c, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("%w: cluster %q not found", domain.ErrNotFound, id)
+}
+
+// --- PreflightFetcher ---
+
+func (a *IncidentRuntimeAdapter) Fetch(ctx context.Context, in agent.IncidentRunInput) (*agent.PreflightResult, error) {
+	res := &agent.PreflightResult{}
+	var b strings.Builder
+	ns := strings.TrimSpace(in.Namespace)
+	cluster, clusterErr := a.resolveCluster(ctx, in.ClusterID)
+	if clusterErr != nil {
+		fmt.Fprintf(&b, "Cluster lookup warning: %v\n", clusterErr)
+	} else {
+		if ns == "" {
+			ns = cluster.Namespace
+		}
+		if ns == "" {
+			ns = "default"
+		}
+		fmt.Fprintf(&b, "Cluster: %s (id=%s env=%s namespace=%s read_only=%v delivery_mode=%s)\n",
+			cluster.Name, cluster.ID, cluster.Environment, ns, cluster.ReadOnly, cluster.DeliveryMode)
+		res.DeliveryMode = cluster.DeliveryMode
+		if a.k8sMgr != nil {
+			if ov, err := a.k8sMgr.GetClusterOverview(ctx, cluster, ns); err != nil {
+				fmt.Fprintf(&b, "Overview warning: %v\n", err)
+			} else if ov != nil {
+				raw, _ := json.MarshalIndent(ov, "", "  ")
+				b.WriteString("Cluster overview:\n")
+				b.Write(raw)
+				b.WriteString("\n")
+			}
+			if strings.TrimSpace(in.TargetKind) != "" && strings.TrimSpace(in.TargetName) != "" {
+				if yamlText, err := a.k8sMgr.GetResourceYAML(ctx, cluster, in.TargetKind, in.TargetName, ns); err != nil {
+					fmt.Fprintf(&b, "Target snapshot warning: %v\n", err)
+				} else if strings.TrimSpace(yamlText) != "" {
+					clean := k8sclient.StripNoisyManifestFields(yamlText)
+					b.WriteString("Target resource snapshot:\n")
+					b.WriteString(clean)
+					b.WriteString("\n")
+					var obj unstructured.Unstructured
+					if err := sigsyaml.Unmarshal([]byte(clean), &obj.Object); err == nil {
+						res.GitOpsManagedBy = k8sclient.DetectGitOpsOwner(&obj)
+					}
+				}
+			}
+		}
+		if res.GitOpsManagedBy != "" || strings.EqualFold(res.DeliveryMode, agent.ChannelGitOpsPR) {
+			res.DeliveryMode = agent.ChannelGitOpsPR
+		}
+		if res.DeliveryMode == "" {
+			res.DeliveryMode = agent.ChannelDirectApply
+		}
+	}
+
+	if a.retriever != nil {
+		query := strings.TrimSpace(in.UserPrompt + " " + in.TargetKind + " " + in.TargetName)
+		if query != "" {
+			if hits, err := a.retriever.Search(ctx, query, 4); err == nil {
+				for _, h := range hits {
+					res.Runbooks = append(res.Runbooks, agent.RunbookSnippet{
+						ID:       h.DocID,
+						Title:    h.Title,
+						Category: h.Category,
+						Snippet:  h.Snippet,
+						Score:    h.Score,
+					})
+				}
+			}
+		}
+	}
+	res.Summary = strings.TrimSpace(b.String())
+	return res, nil
+}
+
+// --- ReadOnlyToolExecutor ---
+
+func (a *IncidentRuntimeAdapter) ListTools() []tools.Spec {
+	out := make([]tools.Spec, 0, 16)
+	seen := make(map[string]struct{})
+	if a.registry != nil {
+		for _, spec := range a.registry.Specs() {
+			tool, ok := a.registry.Get(spec.Name)
+			if !ok || tool.RiskLevel() != domain.RiskL0ReadOnly {
+				continue
+			}
+			if _, dup := seen[spec.Name]; dup {
+				continue
+			}
+			seen[spec.Name] = struct{}{}
+			out = append(out, spec)
+		}
+	}
+	if _, exists := seen[agent.ToolProposeRemediation]; !exists {
+		out = append(out, tools.Spec{
+			Name:        agent.ToolProposeRemediation,
+			Description: "[L2] Propose a Kubernetes remediation (apply_manifest or rollout_undo) for policy validation, dry-run diff, and human approval.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"action":               map[string]any{"type": "string", "enum": []string{"apply_manifest", "rollout_undo"}},
+					"summary":              map[string]any{"type": "string"},
+					"manifest_yaml":        map[string]any{"type": "string"},
+					"namespace":            map[string]any{"type": "string"},
+					"target_kind":          map[string]any{"type": "string"},
+					"target_name":          map[string]any{"type": "string"},
+					"rollback_to_revision": map[string]any{"type": "integer"},
+				},
+				"required": []string{"summary"},
+			},
+		})
+	}
+	return out
+}
+
+func (a *IncidentRuntimeAdapter) Execute(ctx context.Context, in agent.IncidentRunInput, toolName, argsJSON string) (string, error) {
+	if toolName == agent.ToolProposeRemediation {
+		// propose_remediation is handled by the graph's policy gate, never executed as a raw tool.
+		return argsJSON, nil
+	}
+	if a.registry == nil {
+		return "", fmt.Errorf("tool registry not configured")
+	}
+	tool, ok := a.registry.Get(toolName)
+	if !ok {
+		return "", fmt.Errorf("%w: tool %q is not registered", domain.ErrNotFound, toolName)
+	}
+	if tool.RiskLevel() != domain.RiskL0ReadOnly {
+		return "", fmt.Errorf("%w: tool %q is not read-only", domain.ErrForbidden, toolName)
+	}
+	cluster, err := a.resolveCluster(ctx, in.ClusterID)
+	if err != nil {
+		return "", err
+	}
+	ns := in.Namespace
+	if ns == "" {
+		ns = cluster.Namespace
+	}
+	out, err := tool.Execute(ctx, &tools.ExecContext{
+		SessionID:        in.SessionID,
+		Cluster:          cluster,
+		DefaultNamespace: ns,
+	}, argsJSON)
+	if err != nil {
+		return "", err
+	}
+	if strings.EqualFold(toolName, "k8s_get_resource") {
+		out = k8sclient.StripNoisyManifestFields(out)
+	}
+	return out, nil
+}
+
+// --- DryRunPolicyChecker ---
+
+func (a *IncidentRuntimeAdapter) Validate(ctx context.Context, req agent.RemediationCheckInput) (*manifest.ValidationReport, error) {
+	proposal := req.Proposal
+	if strings.EqualFold(strings.TrimSpace(proposal.Action), "rollout_undo") && strings.TrimSpace(proposal.ManifestYAML) == "" {
+		report := &manifest.ValidationReport{Valid: true}
+		kind := firstNonEmpty(proposal.TargetKind, req.Run.TargetKind)
+		name := firstNonEmpty(proposal.TargetName, req.Run.TargetName)
+		ns := firstNonEmpty(proposal.Namespace, req.Run.Namespace)
+		if kind != "" || name != "" {
+			report.Resources = append(report.Resources, manifest.ResourceSummary{
+				APIVersion: "apps/v1",
+				Kind:       kind,
+				Name:       name,
+				Namespace:  ns,
+			})
+		}
+		return report, nil
+	}
+	var rules []*domain.PolicyRule
+	if a.policies != nil {
+		rules, _ = a.policies.ListEnabled(ctx)
+	}
+	return manifest.ValidateWithPolicies(proposal.ManifestYAML, rules), nil
+}
+
+func (a *IncidentRuntimeAdapter) DryRunDiff(ctx context.Context, req agent.RemediationCheckInput) (*agent.DryRunResult, error) {
+	proposal := req.Proposal
+	cluster, err := a.resolveCluster(ctx, req.Run.ClusterID)
+	if err != nil {
+		return nil, err
+	}
+	ns := firstNonEmpty(proposal.Namespace, req.Run.Namespace, cluster.Namespace, "default")
+	if strings.EqualFold(strings.TrimSpace(proposal.Action), "rollout_undo") && strings.TrimSpace(proposal.ManifestYAML) == "" {
+		kind := firstNonEmpty(proposal.TargetKind, req.Run.TargetKind, "Deployment")
+		name := firstNonEmpty(proposal.TargetName, req.Run.TargetName)
+		res := &agent.DryRunResult{
+			TargetKind: kind,
+			TargetName: name,
+		}
+		if a.k8sMgr != nil && name != "" {
+			if yamlText, err := a.k8sMgr.GetResourceYAML(ctx, cluster, kind, name, ns); err == nil {
+				res.PreviousYAML = k8sclient.StripNoisyManifestFields(yamlText)
+				var obj unstructured.Unstructured
+				if err := sigsyaml.Unmarshal([]byte(res.PreviousYAML), &obj.Object); err == nil {
+					if owner := k8sclient.DetectGitOpsOwner(&obj); owner != "" {
+						res.DeliveryChannel = agent.ChannelGitOpsPR
+					}
+				}
+			}
+			if rv, err := a.k8sMgr.GetResourceVersion(ctx, cluster, kind, ns, name); err == nil {
+				res.TargetResourceVersion = rv
+			}
+		}
+		if res.DeliveryChannel == "" {
+			res.DeliveryChannel = resolveAdapterChannel(cluster, "")
+		}
+		return res, nil
+	}
+	if a.k8sMgr == nil {
+		return nil, fmt.Errorf("k8s manager not configured")
+	}
+	dry, err := a.k8sMgr.DryRunDiffWithMetadata(ctx, cluster, ns, proposal.ManifestYAML)
+	if err != nil {
+		return nil, err
+	}
+	if dry == nil {
+		return &agent.DryRunResult{}, nil
+	}
+	return &agent.DryRunResult{
+		PreviousYAML:          dry.PreviousYAML,
+		ProjectedYAML:         dry.ProjectedYAML,
+		UnifiedDiff:           dry.UnifiedDiff,
+		TargetKind:            dry.TargetKind,
+		TargetName:            dry.TargetName,
+		TargetResourceVersion: dry.TargetResourceVersion,
+		DeliveryChannel:       resolveAdapterChannel(cluster, dry.GitOpsManagedBy),
+		RiskNotes:             append([]string(nil), dry.Messages...),
+	}, nil
+}
+
+func resolveAdapterChannel(cluster *domain.Cluster, gitOpsOwner string) string {
+	if strings.TrimSpace(gitOpsOwner) != "" {
+		return agent.ChannelGitOpsPR
+	}
+	if cluster != nil && strings.EqualFold(strings.TrimSpace(cluster.DeliveryMode), agent.ChannelGitOpsPR) {
+		return agent.ChannelGitOpsPR
+	}
+	return agent.ChannelDirectApply
+}
+
+// --- RemediationExecutor ---
+
+func (a *IncidentRuntimeAdapter) CheckResourceVersion(ctx context.Context, in agent.IncidentRunInput, targetKind, targetName string) (string, error) {
+	cluster, err := a.resolveCluster(ctx, in.ClusterID)
+	if err != nil {
+		return "", err
+	}
+	ns := firstNonEmpty(in.Namespace, cluster.Namespace, "default")
+	return a.k8sMgr.GetResourceVersion(ctx, cluster, targetKind, ns, targetName)
+}
+
+func (a *IncidentRuntimeAdapter) DirectApply(ctx context.Context, in agent.IncidentRunInput, proposal *agent.RemediationProposal) (string, error) {
+	cluster, err := a.resolveCluster(ctx, in.ClusterID)
+	if err != nil {
+		return "", err
+	}
+	ns := firstNonEmpty(proposal.Namespace, in.Namespace, cluster.Namespace, "default")
+	res, err := a.k8sMgr.ApplyManifestWithOptions(ctx, cluster, ns, proposal.ManifestYAML, false)
+	if err != nil {
+		return "", err
+	}
+	if res == nil || len(res.Messages) == 0 {
+		return "server-side apply succeeded", nil
+	}
+	return strings.Join(res.Messages, "\n"), nil
+}
+
+func (a *IncidentRuntimeAdapter) RolloutUndo(ctx context.Context, in agent.IncidentRunInput, proposal *agent.RemediationProposal) (string, error) {
+	cluster, err := a.resolveCluster(ctx, in.ClusterID)
+	if err != nil {
+		return "", err
+	}
+	kind := firstNonEmpty(proposal.TargetKind, in.TargetKind, "Deployment")
+	ns := firstNonEmpty(proposal.Namespace, in.Namespace, cluster.Namespace, "default")
+	name := firstNonEmpty(proposal.TargetName, in.TargetName)
+	return a.k8sMgr.RolloutUndo(ctx, cluster, kind, ns, name)
+}
+
+func (a *IncidentRuntimeAdapter) CreateGitOpsPR(ctx context.Context, in agent.IncidentRunInput, proposal *agent.RemediationProposal) (string, error) {
+	if a.deliverer == nil {
+		return "", fmt.Errorf("gitops deliverer not configured")
+	}
+	cluster, err := a.resolveCluster(ctx, in.ClusterID)
+	if err != nil {
+		return "", err
+	}
+	approvalID := proposal.ApprovalID
+	if approvalID == "" {
+		approvalID = uuid.NewString()
+	}
+	ns := firstNonEmpty(proposal.Namespace, in.Namespace, cluster.Namespace, "default")
+	req := &domain.ApprovalRequest{
+		ID:              approvalID,
+		SessionID:       in.SessionID,
+		ClusterID:       in.ClusterID,
+		RunID:           in.RunID,
+		Action:          proposal.Action,
+		Namespace:       ns,
+		Summary:         proposal.Summary,
+		RiskLevel:       domain.RiskL2Mutate,
+		RiskNotes:       proposal.RiskNotes,
+		ManifestYAML:    proposal.ManifestYAML,
+		PreviousYAML:    proposal.PreviousYAML,
+		ProjectedYAML:   proposal.ProjectedYAML,
+		UnifiedDiff:     proposal.UnifiedDiff,
+		ValidationNotes: proposal.ValidationNotes,
+		Status:          domain.ApprovalExecuted,
+		ReviewerComment: "approved via incident run",
+		TargetKind:      proposal.TargetKind,
+		TargetName:      proposal.TargetName,
+		DeliveryChannel: agent.ChannelGitOpsPR,
+		GitOpsManagedBy: proposal.GitOpsManagedBy,
+		CreatedAt:       time.Now().UTC(),
+		UpdatedAt:       time.Now().UTC(),
+	}
+	res, err := a.deliverer.CreateManifestPR(ctx, cluster, req)
+	if err != nil {
+		return "", err
+	}
+	return res.PRURL, nil
+}
+
+func (a *IncidentRuntimeAdapter) VerifyRollout(ctx context.Context, in agent.IncidentRunInput, proposal *agent.RemediationProposal) (*agent.VerifyReport, error) {
+	cluster, err := a.resolveCluster(ctx, in.ClusterID)
+	if err != nil {
+		return nil, err
+	}
+	kind := firstNonEmpty(proposal.TargetKind, in.TargetKind, "Deployment")
+	name := firstNonEmpty(proposal.TargetName, in.TargetName)
+	if name == "" {
+		return &agent.VerifyReport{
+			Passed:  false,
+			Summary: "rollout verification skipped: no target workload name",
+		}, nil
+	}
+	ns := firstNonEmpty(proposal.Namespace, in.Namespace, cluster.Namespace, "default")
+	report, err := a.k8sMgr.VerifyWorkloadSteadyState(ctx, cluster, kind, ns, name, k8sclient.SteadyStateOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if report == nil {
+		return &agent.VerifyReport{Passed: false, Summary: "steady-state verification returned no report"}, nil
+	}
+	return &agent.VerifyReport{
+		Passed:                 report.Passed,
+		Summary:                report.Summary,
+		TargetKind:             report.TargetKind,
+		TargetName:             report.TargetName,
+		DesiredReplicas:        report.DesiredReplicas,
+		UpdatedReplicas:        report.UpdatedReplicas,
+		ReadyReplicas:          report.ReadyReplicas,
+		AvailableReplicas:      report.AvailableReplicas,
+		Generation:             report.Generation,
+		ObservedGeneration:     report.ObservedGeneration,
+		RestartCountDelta:      report.RestartCountDelta,
+		WarningEvents:          append([]string(nil), report.WarningEvents...),
+		RollbackRecommendation: report.RollbackRecommendation,
+		CheckedAtUnix:          report.CheckedAtUnix,
+	}, nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
