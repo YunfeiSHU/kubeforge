@@ -36,3 +36,12 @@ security:
 
 workspace:
   dir: "./workspace"
+
+telemetry:
+  enabled: true
+  service_name: "kubeforge-incident-agent"
+  otlp_endpoint: "" # Optional OTLP HTTP collector URL; empty keeps local trace_spans only
+  insecure: false
+
+mcp_client:
+  config_file: "mcp.yaml" # Missing file is silently skipped

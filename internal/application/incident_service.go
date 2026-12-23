@@ -337,7 +337,10 @@ func (s *Service) applyRunOutcome(
 		out.RunID = runID
 	}
 	if s.runs != nil {
-		cost := estimateIncidentCostUSD(out.InputTokens, out.OutputTokens)
+		cost := out.EstimatedCostUSD
+		if cost <= 0 {
+			cost = estimateIncidentCostUSD(out.InputTokens, out.OutputTokens)
+		}
 		_ = s.runs.UpdateMetrics(ctx, runID, out.InputTokens, out.OutputTokens, out.CachedTokens, cost)
 	}
 	if out.Interrupted || out.Status == "waiting_approval" || out.Status == "waiting" {
@@ -346,7 +349,11 @@ func (s *Service) applyRunOutcome(
 		if approvalID != "" && interruptID != "" {
 			s.persistApprovalInterruptID(ctx, approvalID, interruptID)
 		}
-		updatedRun, err := s.transitionRunStatus(ctx, runID, domain.RunWaitingApproval, domain.RunStatusPatch{})
+		waitPatch := domain.RunStatusPatch{}
+		if traceID := strings.TrimSpace(out.TraceID); traceID != "" {
+			waitPatch.TraceID = &traceID
+		}
+		updatedRun, err := s.transitionRunStatus(ctx, runID, domain.RunWaitingApproval, waitPatch)
 		if updatedRun == nil {
 			updatedRun = &domain.AgentRun{ID: runID, Status: domain.RunWaitingApproval}
 		}
@@ -376,6 +383,9 @@ func (s *Service) applyRunOutcome(
 	patch := domain.RunStatusPatch{
 		FinishedAt: &now,
 	}
+	if traceID := strings.TrimSpace(out.TraceID); traceID != "" {
+		patch.TraceID = &traceID
+	}
 	if errText != "" {
 		patch.ErrorMessage = &errText
 	}
@@ -388,16 +398,18 @@ func (s *Service) applyRunOutcome(
 		eventType = "error"
 	}
 	payload := map[string]any{
-		"run_id":           runID,
-		"status":           string(status),
-		"final_report":     out.FinalReport,
-		"execution_result": out.ExecutionResult,
-		"approval_id":      extractApprovalID(out),
-		"error":            out.Error,
-		"input_tokens":     out.InputTokens,
-		"output_tokens":    out.OutputTokens,
-		"cached_tokens":    out.CachedTokens,
-		"step_count":       out.StepCount,
+		"run_id":             runID,
+		"status":             string(status),
+		"final_report":       out.FinalReport,
+		"execution_result":   out.ExecutionResult,
+		"approval_id":        extractApprovalID(out),
+		"error":              out.Error,
+		"input_tokens":       out.InputTokens,
+		"output_tokens":      out.OutputTokens,
+		"cached_tokens":      out.CachedTokens,
+		"step_count":         out.StepCount,
+		"trace_id":           out.TraceID,
+		"estimated_cost_usd": out.EstimatedCostUSD,
 	}
 	if out.Verification != nil {
 		payload["verification"] = out.Verification
@@ -1046,6 +1058,10 @@ func spanStatusForRunStatus(status domain.RunStatus) string {
 
 func (s *Service) recordRunSpan(ctx context.Context, run *domain.AgentRun, out *agent.IncidentRunOutput, status string, started time.Time, _ time.Duration) {
 	if s.traces == nil || run == nil {
+		return
+	}
+	if out != nil && strings.TrimSpace(out.TraceID) != "" {
+		// The OTel callback already dual-wrote the complete k8s_agent.run span tree.
 		return
 	}
 	if started.IsZero() {

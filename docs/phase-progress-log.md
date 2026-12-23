@@ -14,8 +14,9 @@
 | **Phase 1B** | 单库底座升级（Runs/Events/CheckPointStore/Spans/CAS Approval） | ✅ Done | `b02d46c` | `-race` 6 组并发/幂等单测 + 全库 12/12 包全绿 |
 | **Phase 2A** | 引入 CloudWeGo Eino、LLM 适配与 7 节点 StateGraph 核心编排 | ✅ Done | `1774569` | `-race` 14 组 Eino 图/中断恢复/熔断单测 + 全库 12/12 包全绿 |
 | **Phase 2B** | Interrupt/Resume 审批闭环、集群 RV 漂移校验、GitOps 双轨与 PostFixVerifier | ✅ Done | `d05bb31` | `-race` K8s 稳态/GitOps + HTTP 并发审批/SSE 回放全绿 + 全库 12/12 包全绿 |
-| **Phase 3** | KV Cache Static Prefix + 三阶梯上下文压缩 + 变更溯源工具 + Runbook 混合检索 | ✅ Done | `feat(phase-3)` | `-race` 上下文三阶梯 + Revision Diff + 6 类 Runbook Top-1 100% 命中 |
-| **Phase 4** | MCP Client（`eino-ext`）+ OTel GenAI Callback 可观测 + 三栏前端收敛 | 🔄 In Progress | — | — |
+| **Phase 3** | KV Cache Static Prefix + 三阶梯上下文压缩 + 变更溯源工具 + Runbook 混合检索 | ✅ Done | `84217b8` | `-race` 上下文三阶梯 + Revision Diff + 6 类 Runbook Top-1 100% 命中 |
+| **Phase 4A** | MCP Client（`eino-ext`）+ OTel GenAI Callback 树状可观测与成本归因 | ✅ Done | `feat(phase-4a)` | `-race` MCP HTTP Mock/写拦截 + OTel 父子 Span 树/成本归因 + 全库 14/14 包全绿 |
+| **Phase 4B** | 前端收敛为三栏故障排障工作台（含 OTel 耗时树、Diff 审批与回滚） | 🔄 In Progress | — | — |
 | **Phase 5** | Kind 6 场景故障注入评测基准（`Pass@1 / Pass^3` + LLM-as-a-Judge） | ⏳ Pending | — | — |
 
 ---
@@ -97,3 +98,17 @@
 - **主控白盒验收**：
   - 实测命令：`go test -race -count=1 -v -timeout 90s ./internal/agent/... ./internal/infra/k8sclient/... ./internal/infra/rag/...` && `go build ./...` && `go test -count=1 ./...`
   - 结果：`TestStaticPrefixHashConstantAcrossFiveRounds`、`TestTier1SmartTrimLogAndOffloadBlob`、`TestTier2ToolResultClearingKeepsRecentTwoRounds`、`TestTier3EpochCompactionOverSixtyPercentBudget`、`TestRolloutHistoryWithDiffProducesRevisionDiff`、`TestCheckNodeHealthDetectsMemoryPressureNode`、`TestStructuredIncidentRunbookTop1Recall`（6/6 场景 Top-1 命中率 100%）+ `-race` + 全库 12/12 包全绿。
+
+---
+
+## Phase 4A：只读 MCP Client 聚合与 OTel GenAI 树状可观测
+- **时间**：2026-12-23
+- **执行者**：DS Worker（初窗 `fe62e43b` 落盘 `config` + `telemetry`，345k 触发主控零 Token `dsh_condense_handoff` 换干净新窗 `b997f297-c4ff-49c8-aa7b-864c9ae69c12`, `taskKey=PHASE-4A-MCP-OTEL-CONT`, `effort=high`，97/97 工具零失败完成）+ 主控白盒验收与提交
+- **核心动作**：
+  - 扩展 `internal/config/config.go` 与 `config.yaml` 增加 `telemetry` 与 `mcp_client` 配置（缺省静默降级）。
+  - 新增 `internal/tools/mcpclient/manager.go` 及 `manager_test.go`：基于 `mark3labs/mcp-go` + `eino-ext/components/tool/mcp` 解析 `mcp.yaml`，支持 `${ENV}` 展开、`read_only_only` 写操作动词拦截、`allowed_tools` 白名单过滤与 `mcp__<server>__<tool>` 命名空间隔离。
+  - 新增 `internal/infra/telemetry/otel.go`、`eino_callback.go`、`telemetry_test.go`：实现 Eino Callback 自动串联 `k8s_agent.run -> k8s_agent.node.* -> gen_ai.chat / gen_ai.execute_tool` 树状 Span，记录 `gen_ai.usage.cache_read_input_tokens`、`k8s_agent.kv_cache_hit_ratio`、`k8s_agent.estimated_cost_usd` 并双写 OTLP 与本地 `trace_spans` 表。
+  - 接通 `incident_graph.go`、`incident_service.go`、`cmd/server/main.go`，自动回写 `TraceID` 与 `EstimatedCostUSD`。
+- **主控白盒验收**：
+  - 实测命令：`go test -race -count=1 -v -timeout 90s ./internal/tools/mcpclient/... ./internal/infra/telemetry/...` && `go build ./...` && `go test -count=1 ./...`
+  - 结果：`TestManagerLoadsHTTPMockServerAndInvokesTool`、`TestManagerDefaultsReadOnlyAndAppliesAllowedWhitelist`、`TestEinoOTelCallbackBuildsSpanTreeAndPersistsSpans`、`TestEstimateCostAndKVCacheHelpers` + `-race` + 全库 14/14 包全绿。

@@ -11,11 +11,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cloudwego/eino/callbacks"
+	"github.com/cloudwego/eino/components"
+	einomodel "github.com/cloudwego/eino/components/model"
+	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/kubeforge/k8s-dev-agent/internal/domain"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/llm"
+	"github.com/kubeforge/k8s-dev-agent/internal/infra/telemetry"
 	"github.com/kubeforge/k8s-dev-agent/internal/tools"
 	"github.com/kubeforge/k8s-dev-agent/internal/tools/manifest"
 )
@@ -59,9 +65,9 @@ const (
 
 // IncidentRunner is the facade that compiles and executes the 7-node Eino StateGraph.
 type IncidentRunner struct {
-	deps    IncidentDeps
-	ctxMgr  *ContextManager
-	runner  compose.Runnable[IncidentRunInput, IncidentRunOutput]
+	deps   IncidentDeps
+	ctxMgr *ContextManager
+	runner compose.Runnable[IncidentRunInput, IncidentRunOutput]
 }
 
 // NewIncidentRunner compiles the 7-node StateGraph backed by the given checkpoint store.
@@ -99,25 +105,25 @@ func NewIncidentRunner(deps IncidentDeps, store compose.CheckPointStore) (*Incid
 		}),
 	)
 
-	if err := g.AddLambdaNode(NodePreflight, compose.InvokableLambda(r.nodePreflight)); err != nil {
+	if err := g.AddLambdaNode(NodePreflight, compose.InvokableLambda(r.nodePreflight), compose.WithNodeName(NodePreflight)); err != nil {
 		return nil, err
 	}
-	if err := g.AddLambdaNode(NodeContextAssemble, compose.InvokableLambda(r.nodeContextAssemble)); err != nil {
+	if err := g.AddLambdaNode(NodeContextAssemble, compose.InvokableLambda(r.nodeContextAssemble), compose.WithNodeName(NodeContextAssemble)); err != nil {
 		return nil, err
 	}
-	if err := g.AddLambdaNode(NodeLLMPlanner, compose.InvokableLambda(r.nodeLLMPlanner)); err != nil {
+	if err := g.AddLambdaNode(NodeLLMPlanner, compose.InvokableLambda(r.nodeLLMPlanner), compose.WithNodeName(NodeLLMPlanner)); err != nil {
 		return nil, err
 	}
-	if err := g.AddLambdaNode(NodeReadOnlyTools, compose.InvokableLambda(r.nodeReadOnlyTools)); err != nil {
+	if err := g.AddLambdaNode(NodeReadOnlyTools, compose.InvokableLambda(r.nodeReadOnlyTools), compose.WithNodeName(NodeReadOnlyTools)); err != nil {
 		return nil, err
 	}
-	if err := g.AddLambdaNode(NodePolicyGate, compose.InvokableLambda(r.nodePolicyGate)); err != nil {
+	if err := g.AddLambdaNode(NodePolicyGate, compose.InvokableLambda(r.nodePolicyGate), compose.WithNodeName(NodePolicyGate)); err != nil {
 		return nil, err
 	}
-	if err := g.AddLambdaNode(NodeResumeExec, compose.InvokableLambda(r.nodeResumeExec)); err != nil {
+	if err := g.AddLambdaNode(NodeResumeExec, compose.InvokableLambda(r.nodeResumeExec), compose.WithNodeName(NodeResumeExec)); err != nil {
 		return nil, err
 	}
-	if err := g.AddLambdaNode(NodePostfixVerify, compose.InvokableLambda(r.nodePostfixVerify)); err != nil {
+	if err := g.AddLambdaNode(NodePostfixVerify, compose.InvokableLambda(r.nodePostfixVerify), compose.WithNodeName(NodePostfixVerify)); err != nil {
 		return nil, err
 	}
 
@@ -175,10 +181,19 @@ func (r *IncidentRunner) Start(ctx context.Context, in IncidentRunInput) (*Incid
 	if strings.TrimSpace(in.Namespace) == "" {
 		in.Namespace = "default"
 	}
-	out, err := r.runner.Invoke(ctx, in, compose.WithCheckPointID(in.RunID))
+	ctx, handle := r.beginRunTrace(ctx, in.RunID,
+		attribute.String("k8s_agent.session_id", in.SessionID),
+		attribute.String("k8s_agent.cluster_id", in.ClusterID),
+		attribute.String("k8s_agent.namespace", in.Namespace),
+	)
+	opts := r.invokeOptions(in.RunID)
+	out, err := r.runner.Invoke(ctx, in, opts...)
 	if err != nil {
-		return r.handleInvokeError(in.RunID, err)
+		res, finalErr := r.handleInvokeError(in.RunID, err)
+		r.finishRunTrace(ctx, handle, res, finalErr)
+		return res, finalErr
 	}
+	r.finishRunTrace(ctx, handle, &out, nil)
 	return &out, nil
 }
 
@@ -191,13 +206,88 @@ func (r *IncidentRunner) Resume(ctx context.Context, runID, interruptID string, 
 	if decisionCopy.DecidedAtUnix == 0 {
 		decisionCopy.DecidedAtUnix = time.Now().Unix()
 	}
+	ctx, handle := r.beginRunTrace(ctx, runID)
 	resumeCtx := compose.ResumeWithData(ctx, interruptID, &decisionCopy)
-	out, err := r.runner.Invoke(resumeCtx, IncidentRunInput{RunID: runID}, compose.WithCheckPointID(runID))
+	out, err := r.runner.Invoke(resumeCtx, IncidentRunInput{RunID: runID}, r.invokeOptions(runID)...)
 	if err != nil {
-		return r.handleInvokeError(runID, err)
+		res, finalErr := r.handleInvokeError(runID, err)
+		r.finishRunTrace(ctx, handle, res, finalErr)
+		return res, finalErr
 	}
 	out.RunID = runID
+	r.finishRunTrace(ctx, handle, &out, nil)
 	return &out, nil
+}
+
+func (r *IncidentRunner) beginRunTrace(ctx context.Context, runID string, attrs ...attribute.KeyValue) (context.Context, *telemetry.RunSpanHandle) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if r.deps.Tracer == nil {
+		return ctx, nil
+	}
+	ctx, handle := telemetry.StartRunSpan(ctx, r.deps.Tracer, runID, attrs...)
+	if handle != nil {
+		handle.AttachRepository(r.deps.TraceSpans)
+	}
+	return ctx, handle
+}
+
+func (r *IncidentRunner) invokeOptions(runID string) []compose.Option {
+	opts := []compose.Option{compose.WithCheckPointID(runID)}
+	if r.deps.Tracer != nil {
+		opts = append(opts, compose.WithCallbacks(
+			telemetry.NewEinoOTelCallback(r.deps.Tracer, r.deps.TraceSpans, runID),
+		))
+	}
+	return opts
+}
+
+func (r *IncidentRunner) finishRunTrace(ctx context.Context, handle *telemetry.RunSpanHandle, out *IncidentRunOutput, invokeErr error) {
+	if handle == nil {
+		return
+	}
+	status := "ok"
+	if invokeErr != nil {
+		status = "error"
+	}
+	if out != nil {
+		switch {
+		case out.Interrupted:
+			status = "interrupted"
+		case invokeErr != nil:
+			status = "error"
+		default:
+			switch strings.ToLower(strings.TrimSpace(out.Status)) {
+			case "", "ok", "succeeded":
+				status = "ok"
+			case "waiting_approval", "waiting", "interrupted":
+				status = "interrupted"
+			default:
+				if strings.TrimSpace(out.Error) != "" {
+					status = "error"
+				}
+			}
+		}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	} else {
+		ctx = context.WithoutCancel(ctx)
+	}
+	handle.Finish(ctx, status)
+	if out != nil {
+		out.TraceID = handle.TraceID()
+		cost := handle.EstimatedCostUSD()
+		if out.InputTokens > 0 || out.OutputTokens > 0 || out.CachedTokens > 0 {
+			// Resume outputs carry cumulative token totals across Start/Resume;
+			// prefer the cumulative estimate when it exceeds this invocation's cost.
+			if total := telemetry.EstimateCostUSD(r.deps.ModelName, out.InputTokens, out.OutputTokens, out.CachedTokens); total > cost {
+				cost = total
+			}
+		}
+		out.EstimatedCostUSD = cost
+	}
 }
 
 func (r *IncidentRunner) handleInvokeError(runID string, err error) (*IncidentRunOutput, error) {
@@ -501,7 +591,7 @@ func (r *IncidentRunner) nodeLLMPlanner(ctx context.Context, _ IncidentRunOutput
 	}
 	callCtx, cancel := context.WithTimeout(ctx, r.deps.Config.LLMTimeout)
 	defer cancel()
-	resp, err := modelWithTools.Generate(callCtx, msgs)
+	resp, err := r.generateModelWithCallbacks(callCtx, modelWithTools, msgs)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(callCtx.Err(), context.DeadlineExceeded) {
 			return r.failRun(ctx, fmt.Sprintf("LLM_TIMEOUT: planner call exceeded %s: %v", r.deps.Config.LLMTimeout, err))
@@ -601,7 +691,7 @@ func (r *IncidentRunner) runGracefulWrapUp(ctx context.Context) (IncidentRunOutp
 	}
 	callCtx, cancel := context.WithTimeout(ctx, r.deps.Config.LLMTimeout)
 	defer cancel()
-	resp, err := noToolsModel.Generate(callCtx, msgs)
+	resp, err := r.generateModelWithCallbacks(callCtx, noToolsModel, msgs)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(callCtx.Err(), context.DeadlineExceeded) {
 			return r.failRun(ctx, fmt.Sprintf("LLM_TIMEOUT: wrap-up call exceeded %s: %v", r.deps.Config.LLMTimeout, err))
@@ -732,6 +822,7 @@ func (r *IncidentRunner) nodeReadOnlyTools(ctx context.Context, _ IncidentRunOut
 			return IncidentRunOutput{}, err
 		}
 		if blocked {
+			r.recordBlockedToolSpan(ctx, toolName, argsJSON)
 			r.emit(ctx, runID, "tool_result", map[string]any{
 				"tool_name":       toolName,
 				"tool_call_id":    tc.ID,
@@ -791,6 +882,7 @@ func (r *IncidentRunner) nodeReadOnlyTools(ctx context.Context, _ IncidentRunOut
 func (r *IncidentRunner) executeReadOnlyTool(ctx context.Context, in IncidentRunInput, toolName, argsJSON string) (string, bool) {
 	toolCtx, cancel := context.WithTimeout(ctx, r.deps.Config.ToolTimeout)
 	defer cancel()
+	cbCtx := r.startToolCallback(toolCtx, toolName, argsJSON, false)
 	type execResult struct {
 		out string
 		err error
@@ -804,18 +896,95 @@ func (r *IncidentRunner) executeReadOnlyTool(ctx context.Context, in IncidentRun
 	select {
 	case <-toolCtx.Done():
 		if errors.Is(toolCtx.Err(), context.DeadlineExceeded) {
+			callbacks.OnEnd(cbCtx, &einotool.CallbackOutput{
+				Response: timeoutMessage,
+				Extra:    map[string]any{"k8s_agent.tool.timed_out": true},
+			})
 			return timeoutMessage, true
 		}
-		return fmt.Sprintf("TOOL_CANCELED: tool %q canceled: %v", toolName, toolCtx.Err()), true
+		canceledMsg := fmt.Sprintf("TOOL_CANCELED: tool %q canceled: %v", toolName, toolCtx.Err())
+		callbacks.OnError(cbCtx, toolCtx.Err())
+		return canceledMsg, true
 	case res := <-ch:
 		if res.err != nil {
 			if errors.Is(res.err, context.DeadlineExceeded) || errors.Is(toolCtx.Err(), context.DeadlineExceeded) {
+				callbacks.OnEnd(cbCtx, &einotool.CallbackOutput{
+					Response: timeoutMessage,
+					Extra:    map[string]any{"k8s_agent.tool.timed_out": true},
+				})
 				return timeoutMessage, true
 			}
+			callbacks.OnError(cbCtx, res.err)
 			return fmt.Sprintf("Tool execution error: %v", res.err), false
 		}
+		callbacks.OnEnd(cbCtx, &einotool.CallbackOutput{Response: res.out})
 		return res.out, false
 	}
+}
+
+func (r *IncidentRunner) generateModelWithCallbacks(ctx context.Context, model einomodel.ToolCallingChatModel, msgs []*schema.Message) (*schema.Message, error) {
+	if r.deps.Tracer == nil {
+		return model.Generate(ctx, msgs)
+	}
+	modelName := strings.TrimSpace(r.deps.ModelName)
+	cbCtx := callbacks.ReuseHandlers(ctx, &callbacks.RunInfo{
+		Type:      "KubeForgeChatModel",
+		Component: components.ComponentOfChatModel,
+		Name:      modelName,
+	})
+	cbCtx = callbacks.OnStart(cbCtx, &einomodel.CallbackInput{
+		Messages: msgs,
+		Config:   &einomodel.Config{Model: modelName},
+	})
+	resp, err := model.Generate(ctx, msgs)
+	if err != nil {
+		callbacks.OnError(cbCtx, err)
+		return nil, err
+	}
+	out := &einomodel.CallbackOutput{
+		Message: resp,
+		Config:  &einomodel.Config{Model: modelName},
+	}
+	if resp != nil && resp.ResponseMeta != nil && resp.ResponseMeta.Usage != nil {
+		u := resp.ResponseMeta.Usage
+		out.TokenUsage = &einomodel.TokenUsage{
+			PromptTokens: u.PromptTokens,
+			PromptTokenDetails: einomodel.PromptTokenDetails{
+				CachedTokens: u.PromptTokenDetails.CachedTokens,
+			},
+			CompletionTokens: u.CompletionTokens,
+			TotalTokens:      u.TotalTokens,
+		}
+	}
+	callbacks.OnEnd(cbCtx, out)
+	return resp, nil
+}
+
+func (r *IncidentRunner) startToolCallback(ctx context.Context, toolName, argsJSON string, dedupBlocked bool) context.Context {
+	if r.deps.Tracer == nil {
+		return ctx
+	}
+	cbCtx := callbacks.ReuseHandlers(ctx, &callbacks.RunInfo{
+		Type:      "KubeForgeTool",
+		Component: components.ComponentOfTool,
+		Name:      toolName,
+	})
+	return callbacks.OnStart(cbCtx, &einotool.CallbackInput{
+		ArgumentsInJSON: argsJSON,
+		Extra: map[string]any{
+			telemetry.AttrGenAIToolName:    toolName,
+			telemetry.AttrToolRiskLevel:    string(domain.RiskL0ReadOnly),
+			telemetry.AttrToolDedupBlocked: dedupBlocked,
+		},
+	})
+}
+
+func (r *IncidentRunner) recordBlockedToolSpan(ctx context.Context, toolName, argsJSON string) {
+	if r.deps.Tracer == nil {
+		return
+	}
+	cbCtx := r.startToolCallback(ctx, toolName, argsJSON, true)
+	callbacks.OnEnd(cbCtx, &einotool.CallbackOutput{Response: duplicateCallBlockedMessage})
 }
 
 func appendToolMessage(ctx context.Context, toolCallID, toolName, content string) error {

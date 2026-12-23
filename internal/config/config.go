@@ -17,6 +17,8 @@ type Config struct {
 	Agent     AgentConfig     `mapstructure:"agent"`
 	Security  SecurityConfig  `mapstructure:"security"`
 	Workspace WorkspaceConfig `mapstructure:"workspace"`
+	Telemetry TelemetryConfig `mapstructure:"telemetry"`
+	MCPClient MCPClientConfig `mapstructure:"mcp_client"`
 }
 
 type ServerConfig struct {
@@ -68,6 +70,24 @@ type WorkspaceConfig struct {
 	Dir string `mapstructure:"dir"`
 }
 
+// TelemetryConfig configures OTel GenAI tracing and optional OTLP HTTP export.
+type TelemetryConfig struct {
+	Enabled      bool   `mapstructure:"enabled"`
+	ServiceName  string `mapstructure:"service_name"`
+	OTLPEndpoint string `mapstructure:"otlp_endpoint"`
+	Insecure     bool   `mapstructure:"insecure"`
+}
+
+// MCPClientConfig configures the optional read-only MCP client manager.
+type MCPClientConfig struct {
+	ConfigFile string `mapstructure:"config_file"`
+}
+
+const (
+	DefaultTelemetryServiceName = "kubeforge-incident-agent"
+	DefaultMCPConfigFile        = "mcp.yaml"
+)
+
 func Load(configPath string) (*Config, error) {
 	// Auto-load local .env if present (OS env vars take precedence).
 	loadDotEnv(".env")
@@ -96,6 +116,11 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("security.allow_prod_write", false)
 	v.SetDefault("security.api_token", "")
 	v.SetDefault("workspace.dir", "./workspace")
+	v.SetDefault("telemetry.enabled", true)
+	v.SetDefault("telemetry.service_name", DefaultTelemetryServiceName)
+	v.SetDefault("telemetry.otlp_endpoint", "")
+	v.SetDefault("telemetry.insecure", false)
+	v.SetDefault("mcp_client.config_file", DefaultMCPConfigFile)
 
 	if configPath != "" {
 		v.SetConfigFile(configPath)
@@ -132,6 +157,11 @@ func Load(configPath string) (*Config, error) {
 	_ = v.BindEnv("rag.timeout_seconds", "KF_RAG_TIMEOUT_SECONDS")
 	_ = v.BindEnv("security.api_token", "KF_SECURITY_API_TOKEN")
 	_ = v.BindEnv("security.encryption_key", "KF_SECURITY_ENCRYPTION_KEY")
+	_ = v.BindEnv("telemetry.enabled", "KF_TELEMETRY_ENABLED")
+	_ = v.BindEnv("telemetry.service_name", "KF_TELEMETRY_SERVICE_NAME")
+	_ = v.BindEnv("telemetry.otlp_endpoint", "KF_TELEMETRY_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT")
+	_ = v.BindEnv("telemetry.insecure", "KF_TELEMETRY_INSECURE")
+	_ = v.BindEnv("mcp_client.config_file", "KF_MCP_CLIENT_CONFIG_FILE", "KF_MCP_CONFIG")
 
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {

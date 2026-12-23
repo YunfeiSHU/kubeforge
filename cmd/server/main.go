@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/kubeforge/k8s-dev-agent/internal/agent"
 	"github.com/kubeforge/k8s-dev-agent/internal/application"
 	"github.com/kubeforge/k8s-dev-agent/internal/config"
@@ -21,9 +23,11 @@ import (
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/mcp"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/persistence"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/rag"
+	"github.com/kubeforge/k8s-dev-agent/internal/infra/telemetry"
 	httpiface "github.com/kubeforge/k8s-dev-agent/internal/interfaces/http"
 	"github.com/kubeforge/k8s-dev-agent/internal/tools"
 	"github.com/kubeforge/k8s-dev-agent/internal/tools/manifest"
+	"github.com/kubeforge/k8s-dev-agent/internal/tools/mcpclient"
 	"github.com/kubeforge/k8s-dev-agent/pkg/crypto"
 )
 
@@ -38,6 +42,18 @@ func main() {
 	if err != nil {
 		logger.Error("failed to load configuration", "error", err)
 		os.Exit(1)
+	}
+
+	// Phase 4A: initialize OTel GenAI tracing (local trace_spans + optional OTLP HTTP export).
+	tracerProvider, shutdownTelemetry, err := telemetry.InitTracerProvider(context.Background(), cfg.Telemetry)
+	if err != nil {
+		logger.Warn("failed to initialize OTel tracer provider; disabling OTel export", "error", err)
+		tracerProvider = nil
+		shutdownTelemetry = nil
+	}
+	var tracer trace.Tracer
+	if tracerProvider != nil {
+		tracer = tracerProvider.Tracer(telemetry.InstrumentationScopeName)
 	}
 
 	db, err := persistence.OpenDB(cfg.Database)
@@ -80,6 +96,20 @@ func main() {
 
 	registry := tools.NewRegistry()
 	tools.RegisterBuiltinsWithAllDeps(registry, k8sMgr, clusterRepo, approvalRepo, auditRepo, policyRepo, retriever, cfg.Workspace.Dir)
+	// Phase 4A: register optional read-only MCP tools from mcp.yaml (missing file is skipped).
+	mcpManager, err := mcpclient.NewManager(bootCtx, cfg.MCPClient.ConfigFile, registry, logger)
+	if err != nil {
+		logger.Warn("failed to initialize MCP client manager; continuing with builtin tools only", "error", err)
+	} else if mcpManager != nil {
+		defer func() {
+			if closeErr := mcpManager.Close(); closeErr != nil {
+				logger.Warn("failed to close MCP clients", "error", closeErr)
+			}
+		}()
+		if mcpTools := mcpManager.Tools(); len(mcpTools) > 0 {
+			logger.Info("registered read-only MCP tools", "count", len(mcpTools))
+		}
+	}
 
 	engine := agent.NewEngine(llmProvider, registry, auditRepo, cfg.Agent.MaxIterations, logger)
 	engine.SetRetriever(retriever)
@@ -111,6 +141,9 @@ func main() {
 		Approvals:   approvalRepo,
 		Events:      runHub,
 		Config:      agent.DefaultCircuitBreakerConfig(),
+		ModelName:   cfg.LLM.Model,
+		Tracer:      tracer,
+		TraceSpans:  traceRepo,
 	}, checkpointStore)
 	if err != nil {
 		logger.Error("failed to initialize incident runner", "error", err)
@@ -173,5 +206,10 @@ func main() {
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		logger.Error("graceful shutdown failed", "error", err)
+	}
+	if shutdownTelemetry != nil {
+		if err := shutdownTelemetry(ctx); err != nil {
+			logger.Warn("otel tracer provider shutdown failed", "error", err)
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	einomodel "github.com/cloudwego/eino/components/model"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/kubeforge/k8s-dev-agent/internal/domain"
 	"github.com/kubeforge/k8s-dev-agent/internal/tools"
@@ -130,4 +131,11 @@ type IncidentDeps struct {
 	Config      CircuitBreakerConfig
 	// ContextBudget optionally overrides the default Tier 1/2/3 context compaction thresholds.
 	ContextBudget ContextBudgetConfig
+	// ModelName is the configured LLM model name used for GenAI span attribution and cost estimation.
+	ModelName string
+	// Tracer is the OTel tracer used to build the run -> node -> llm/tool span tree.
+	// Nil disables OTel callback instrumentation.
+	Tracer trace.Tracer
+	// TraceSpans is the local trace_spans repository dual-written by the OTel callback.
+	TraceSpans domain.TraceSpanRepository
 }

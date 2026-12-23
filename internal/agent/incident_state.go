@@ -20,21 +20,23 @@ type IncidentRunInput struct {
 
 // IncidentRunOutput is the final or interrupt snapshot returned by IncidentRunner.
 type IncidentRunOutput struct {
-	RunID           string                 `json:"run_id"`
-	Status          string                 `json:"status"`
-	Interrupted     bool                   `json:"interrupted,omitempty"`
-	InterruptID     string                 `json:"interrupt_id,omitempty"`
-	ApprovalID      string                 `json:"approval_id,omitempty"`
-	FinalReport     string                 `json:"final_report,omitempty"`
-	ExecutionResult string                 `json:"execution_result,omitempty"`
-	Verification    *VerifyReport          `json:"verification,omitempty"`
-	InputTokens     int                    `json:"input_tokens,omitempty"`
-	OutputTokens    int                    `json:"output_tokens,omitempty"`
-	CachedTokens    int                    `json:"cached_tokens,omitempty"`
-	StepCount       int                    `json:"step_count,omitempty"`
-	Proposal        *RemediationProposal   `json:"proposal,omitempty"`
-	Interrupt       *ApprovalInterruptInfo `json:"interrupt,omitempty"`
-	Error           string                 `json:"error,omitempty"`
+	RunID            string                 `json:"run_id"`
+	Status           string                 `json:"status"`
+	Interrupted      bool                   `json:"interrupted,omitempty"`
+	InterruptID      string                 `json:"interrupt_id,omitempty"`
+	ApprovalID       string                 `json:"approval_id,omitempty"`
+	FinalReport      string                 `json:"final_report,omitempty"`
+	ExecutionResult  string                 `json:"execution_result,omitempty"`
+	Verification     *VerifyReport          `json:"verification,omitempty"`
+	InputTokens      int                    `json:"input_tokens,omitempty"`
+	OutputTokens     int                    `json:"output_tokens,omitempty"`
+	CachedTokens     int                    `json:"cached_tokens,omitempty"`
+	StepCount        int                    `json:"step_count,omitempty"`
+	TraceID          string                 `json:"trace_id,omitempty"`
+	EstimatedCostUSD float64                `json:"estimated_cost_usd,omitempty"`
+	Proposal         *RemediationProposal   `json:"proposal,omitempty"`
+	Interrupt        *ApprovalInterruptInfo `json:"interrupt,omitempty"`
+	Error            string                 `json:"error,omitempty"`
 }
 
 // RunbookSnippet is a matched structured incident runbook prompt fragment.
