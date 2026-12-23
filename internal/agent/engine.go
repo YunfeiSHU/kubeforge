@@ -26,7 +26,6 @@ const (
 	EventToolResult EventType = "tool_result"
 	EventArtifact   EventType = "artifact"
 	EventApproval   EventType = "approval"
-	EventWorkspace  EventType = "workspace_changed"
 	EventDone       EventType = "done"
 	EventError      EventType = "error"
 )
@@ -296,9 +295,6 @@ func (e *Engine) Run(ctx context.Context, in RunInput) (*RunOutput, error) {
 						e.logger.Warn("tool execution returned error", "role", profile.Role, "tool", tc.Function.Name, "error", execErr)
 					} else {
 						resultText = out
-						if isWorkspaceMutatingTool(tc.Function.Name) {
-							emit(StreamEvent{Type: EventWorkspace, AgentRole: profile.Role, Content: tc.Function.Name})
-						}
 					}
 
 					if e.auditRepo != nil && risk != domain.RiskL2Mutate {
@@ -470,10 +466,6 @@ func buildBudgetedHistory(history []*domain.Message, maxChars int) []llm.Message
 		selected[i], selected[j] = selected[j], selected[i]
 	}
 	return selected
-}
-
-func isWorkspaceMutatingTool(name string) bool {
-	return name == "operator_scaffold" || name == "workspace_write_file" || name == "workspace_save_manifest" || name == "helm_scaffold"
 }
 
 func truncate(s string, maxLen int) string {

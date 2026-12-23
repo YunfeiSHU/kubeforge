@@ -14,11 +14,8 @@ import (
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/mcp"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/persistence"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/rag"
-	"github.com/kubeforge/k8s-dev-agent/internal/infra/sandbox"
 	"github.com/kubeforge/k8s-dev-agent/internal/tools"
-	"github.com/kubeforge/k8s-dev-agent/internal/tools/helm"
 	"github.com/kubeforge/k8s-dev-agent/internal/tools/manifest"
-	"github.com/kubeforge/k8s-dev-agent/internal/tools/operator"
 	"github.com/kubeforge/k8s-dev-agent/pkg/crypto"
 )
 
@@ -59,7 +56,6 @@ func main() {
 
 	cipher := crypto.NewCipher(cfg.Security.EncryptionKey)
 	k8sMgr := k8sclient.NewManager(cipher, cfg.Security.AllowProdWrite)
-	sandboxRunner := sandbox.NewRunner(cfg.Workspace.Dir, cfg.Sandbox)
 
 	reg := tools.NewRegistry()
 	tools.RegisterBuiltinsWithAllDeps(
@@ -72,8 +68,6 @@ func main() {
 		retriever,
 		cfg.Workspace.Dir,
 	)
-	operator.RegisterTools(reg, cfg.Workspace.Dir, sandboxRunner)
-	helm.RegisterTools(reg, cfg.Workspace.Dir, policyRepo)
 
 	srv := mcp.NewServer(reg, "0.4.0")
 	srv.ConfigureContext(clusterRepo, auditRepo, knowledgeRepo, cfg.Workspace.Dir)

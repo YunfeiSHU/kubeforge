@@ -12,10 +12,8 @@ import (
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/mcp"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/persistence"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/rag"
-	"github.com/kubeforge/k8s-dev-agent/internal/infra/sandbox"
 	"github.com/kubeforge/k8s-dev-agent/internal/tools"
 	"github.com/kubeforge/k8s-dev-agent/internal/tools/manifest"
-	"github.com/kubeforge/k8s-dev-agent/internal/tools/operator"
 	"github.com/kubeforge/k8s-dev-agent/pkg/crypto"
 )
 
@@ -39,8 +37,6 @@ func TestPhase3EvalSuiteAllPass(t *testing.T) {
 
 	wsDir := t.TempDir()
 	k8sMgr := k8sclient.NewManager(crypto.NewCipher("eval-key"), false)
-	sandboxCfg := config.SandboxConfig{Driver: "local", TimeoutSeconds: 45}
-	runner := sandbox.NewRunner(wsDir, sandboxCfg)
 
 	reg := tools.NewRegistry()
 	tools.RegisterBuiltinsWithGovernance(
@@ -52,10 +48,9 @@ func TestPhase3EvalSuiteAllPass(t *testing.T) {
 		retriever,
 		wsDir,
 	)
-	operator.RegisterTools(reg, wsDir, runner)
 
-	// 1. Run deterministic 5-case System Smoke Suite
-	suite := evals.NewSuite(retriever, reg, sandboxCfg)
+	// 1. Run deterministic 4-case System Smoke Suite
+	suite := evals.NewSuite(retriever, reg)
 	rep := suite.RunAll(ctx)
 	if rep.PassedCases != rep.TotalCases {
 		for _, c := range rep.Cases {
@@ -64,7 +59,7 @@ func TestPhase3EvalSuiteAllPass(t *testing.T) {
 		t.Fatalf("expected 100%% smoke eval pass rate, got %d/%d (%.1f%%)", rep.PassedCases, rep.TotalCases, rep.PassRate)
 	}
 
-	// 1b. Run 4-case Live Agent Engine Benchmark Suite
+	// 1b. Run 3-case Live Agent Engine Benchmark Suite
 	agentRep := suite.RunByMode(ctx, "agent")
 	if agentRep.Mode != "agent" || agentRep.PassedCases != agentRep.TotalCases {
 		for _, c := range agentRep.Cases {
@@ -81,7 +76,10 @@ func TestPhase3EvalSuiteAllPass(t *testing.T) {
 	if err := mcpSrv.ServeStdio(ctx, in, &out); err != nil {
 		t.Fatalf("ServeStdio failed: %v", err)
 	}
-	if !strings.Contains(out.String(), `"protocolVersion":"2024-11-05"`) || !strings.Contains(out.String(), `"operator_scaffold"`) {
+	if !strings.Contains(out.String(), `"protocolVersion":"2024-11-05"`) || !strings.Contains(out.String(), `"manifest_validate"`) {
 		t.Fatalf("unexpected MCP stdio output: %s", out.String())
+	}
+	if strings.Contains(out.String(), `"operator_scaffold"`) || strings.Contains(out.String(), `"helm_scaffold"`) || strings.Contains(out.String(), `"sandbox_run_go_check"`) {
+		t.Fatalf("MCP stdio output should not expose removed operator/sandbox tools: %s", out.String())
 	}
 }

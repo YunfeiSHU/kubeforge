@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,5 +69,68 @@ func TestReActEngineDemoLoopCreatesApproval(t *testing.T) {
 	}
 	if out.ArtifactYAML == "" {
 		t.Fatalf("expected non-empty ArtifactYAML")
+	}
+}
+
+func TestReActEngineDemoSupportsDiagnosisAndManifestProposal(t *testing.T) {
+	db, err := persistence.OpenDB(config.DatabaseConfig{Driver: "sqlite", DSN: ":memory:"})
+	if err != nil {
+		t.Fatalf("open in-memory db: %v", err)
+	}
+	store := persistence.NewStore(db)
+	approvalRepo := persistence.ApprovalRepo{Store: store}
+	auditRepo := persistence.AuditRepo{Store: store}
+
+	k8sMgr := k8sclient.NewManager(crypto.NewCipher("test-key"), false)
+	reg := tools.NewRegistry()
+	tools.RegisterBuiltins(reg, k8sMgr, approvalRepo, auditRepo, t.TempDir())
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	engine := agent.NewEngine(&llm.DemoProvider{}, reg, auditRepo, 6, logger)
+
+	var gotApproval *domain.ApprovalRequest
+	var sawToolStart, sawDone bool
+	var emitted strings.Builder
+
+	out, err := engine.Run(context.Background(), agent.RunInput{
+		Session: &domain.Session{
+			ID:        "sess-test-diagnosis",
+			Title:     "Diagnosis Session",
+			Mode:      "auto",
+			CreatedAt: time.Now(),
+		},
+		UserPrompt: "排查 Redis CrashLoopBackOff 告警根因，并生成合规修复 Manifest 申请审批",
+		OnEvent: func(ev agent.StreamEvent) {
+			emitted.WriteString(string(ev.Type) + ":" + string(ev.AgentRole) + ":" + ev.ToolName + "\n")
+			switch ev.Type {
+			case agent.EventToolStart:
+				sawToolStart = true
+			case agent.EventApproval:
+				gotApproval = ev.Approval
+			case agent.EventDone:
+				sawDone = true
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("engine.Run failed: %v", err)
+	}
+	if out.AgentRole != agent.RoleClusterInspector {
+		t.Fatalf("expected diagnosis intent to route to ClusterInspector, got %s", out.AgentRole)
+	}
+	if !sawToolStart || !sawDone {
+		t.Fatalf("missing expected stream events: tool=%v done=%v", sawToolStart, sawDone)
+	}
+	if gotApproval == nil || gotApproval.Status != domain.ApprovalPending {
+		t.Fatalf("expected demo diagnosis flow to create pending L2 approval, got: %+v", gotApproval)
+	}
+	if out.ArtifactYAML == "" {
+		t.Fatalf("expected non-empty remediation ArtifactYAML")
+	}
+	eventTrace := emitted.String()
+	for _, removed := range []string{"OperatorCoder", "operator_scaffold", "sandbox_run_go_check", "workspace_changed"} {
+		if strings.Contains(eventTrace, removed) {
+			t.Fatalf("demo diagnosis trace should not contain removed marker %q:\n%s", removed, eventTrace)
+		}
 	}
 }

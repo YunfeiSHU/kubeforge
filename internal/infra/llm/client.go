@@ -308,8 +308,8 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// DemoProvider runs a deterministic multi-step ReAct K8s dev loop when no API key is configured,
-// allowing developers to test SSE streaming, static linting, Monaco Diff, and L2 approval immediately.
+// DemoProvider runs a deterministic multi-step ReAct K8s incident/remediation loop when no API key is configured,
+// allowing developers to test SSE streaming, static validation, Diff preview, and L2 approval immediately.
 type DemoProvider struct{}
 
 func (d *DemoProvider) Name() string { return "demo-offline-provider" }
@@ -317,21 +317,13 @@ func (d *DemoProvider) Name() string { return "demo-offline-provider" }
 func (d *DemoProvider) ChatStream(ctx context.Context, req ChatRequest, onToken func(delta string)) (*ChatResponse, error) {
 	toolResultsCount := 0
 	var lastUserPrompt string
-	isOperatorMode := false
 	for _, m := range req.Messages {
-		if m.Role == "system" && strings.Contains(m.Content, "OperatorCoder") {
-			isOperatorMode = true
-		}
 		if m.Role == "tool" {
 			toolResultsCount++
 		}
 		if m.Role == "user" {
 			lastUserPrompt = m.Content
 		}
-	}
-
-	if isOperatorMode {
-		return d.demoOperatorLoop(ctx, lastUserPrompt, toolResultsCount, onToken)
 	}
 
 	appName := inferAppName(lastUserPrompt)
@@ -385,10 +377,10 @@ func (d *DemoProvider) ChatStream(ctx context.Context, req ChatRequest, onToken 
 	default:
 		// Step 3: Stream final explanation
 		reply := fmt.Sprintf(
-			"### 已完成 `%s` 生产级 Kubernetes 编排生成与安全校验（Demo 模式）\n\n"+
+			"### 已完成 K8s 故障预检与 `%s` 生产级修复 Manifest 提案（Demo 模式）\n\n"+
 				"当前未配置 `KF_LLM_API_KEY`，系统运行在内置 **Demo/验证模式**（配置任意 OpenAI 兼容模型 Key 后自动切换真实推理）。\n\n"+
-				"已自动完成以下研发闭环步骤：\n"+
-				"1. **L0 集群上下文探测**：检查当前会话绑定的集群与命名空间。\n"+
+				"已自动完成以下排障与修复闭环步骤：\n"+
+				"1. **L0 集群上下文与告警预检**：检查当前会话绑定的集群与命名空间。\n"+
 				"2. **L0 静态合规校验**：内建非 Root `securityContext`、固定版本镜像标签、CPU/Memory `requests/limits`、`readinessProbe`/`livenessProbe` 与 `PodDisruptionBudget`。\n"+
 				"3. **L2 变更审批单已生成**：请在右侧 **审批与 Diff 工作台** 检查完整 YAML 与差异后决定是否批准执行。\n\n"+
 				"```yaml\n%s\n```",
@@ -399,76 +391,6 @@ func (d *DemoProvider) ChatStream(ctx context.Context, req ChatRequest, onToken 
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			case <-time.After(15 * time.Millisecond):
-				if onToken != nil {
-					onToken(chunk)
-				}
-			}
-		}
-		return &ChatResponse{Content: reply, FinishReason: "stop"}, nil
-	}
-}
-
-func (d *DemoProvider) demoOperatorLoop(ctx context.Context, prompt string, toolResultsCount int, onToken func(delta string)) (*ChatResponse, error) {
-	kind := "RedisCluster"
-	proj := "redis-operator"
-	group := "cache.kubeforge.io"
-	if strings.Contains(strings.ToLower(prompt), "app") {
-		kind = "AppRelease"
-		proj = "apprelease-operator"
-		group = "apps.kubeforge.io"
-	}
-
-	switch toolResultsCount {
-	case 0:
-		args, _ := json.Marshal(map[string]any{
-			"project_name": proj,
-			"group":        group,
-			"version":      "v1alpha1",
-			"kind":         kind,
-		})
-		return &ChatResponse{
-			FinishReason: "tool_calls",
-			ToolCalls: []ToolCall{
-				{
-					ID:       "demo_op_1",
-					Type:     "function",
-					Function: FunctionCall{Name: "operator_scaffold", Arguments: string(args)},
-				},
-			},
-		}, nil
-	case 1:
-		astArgs, _ := json.Marshal(map[string]string{"project_dir": proj})
-		testArgs, _ := json.Marshal(map[string]string{"project_dir": proj, "action": "all"})
-		return &ChatResponse{
-			FinishReason: "tool_calls",
-			ToolCalls: []ToolCall{
-				{
-					ID:       "demo_op_2",
-					Type:     "function",
-					Function: FunctionCall{Name: "operator_ast_inspect", Arguments: string(astArgs)},
-				},
-				{
-					ID:       "demo_op_3",
-					Type:     "function",
-					Function: FunctionCall{Name: "sandbox_run_go_check", Arguments: string(testArgs)},
-				},
-			},
-		}, nil
-	default:
-		reply := fmt.Sprintf(
-			"### 已完成 `%s` Operator 研发与沙箱测试闭环（OperatorCoder）\n\n"+
-				"已在工作区 `workspace/%s/` 下生成完整 Kubebuilder 规范工程，并自动完成：\n"+
-				"1. **CRD API & Markers**：`api/v1alpha1/` 含 `+kubebuilder:subresource:status`、`printcolumn` 与校验注解。\n"+
-				"2. **幂等 Reconciler + Finalizer**：`internal/controller/` 含 Finalizer 清理、OwnerReference 级联与 `Status.Conditions` 更新。\n"+
-				"3. **Admission Webhook**：`internal/webhook/v1alpha1/` 含 Defaulting 与 Validating 校验（拒绝 `:latest` 镜像与非法副本数）。\n"+
-				"4. **AST 静态审计 + 沙箱 `go vet` / `go test`**：全部通过！请在右侧 **Workspace 代码工作台** 直接浏览与编辑源码。",
-			kind, proj,
-		)
-		for _, chunk := range splitChunks(reply, 24) {
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(10 * time.Millisecond):
 				if onToken != nil {
 					onToken(chunk)
 				}

@@ -20,12 +20,9 @@ import (
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/mcp"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/persistence"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/rag"
-	"github.com/kubeforge/k8s-dev-agent/internal/infra/sandbox"
 	httpiface "github.com/kubeforge/k8s-dev-agent/internal/interfaces/http"
 	"github.com/kubeforge/k8s-dev-agent/internal/tools"
-	"github.com/kubeforge/k8s-dev-agent/internal/tools/helm"
 	"github.com/kubeforge/k8s-dev-agent/internal/tools/manifest"
-	"github.com/kubeforge/k8s-dev-agent/internal/tools/operator"
 	"github.com/kubeforge/k8s-dev-agent/pkg/crypto"
 )
 
@@ -75,19 +72,16 @@ func main() {
 	cipher := crypto.NewCipher(cfg.Security.EncryptionKey)
 	k8sMgr := k8sclient.NewManager(cipher, cfg.Security.AllowProdWrite)
 	llmProvider := llm.NewProvider(cfg.LLM)
-	sandboxRunner := sandbox.NewRunner(cfg.Workspace.Dir, cfg.Sandbox)
 
 	registry := tools.NewRegistry()
 	tools.RegisterBuiltinsWithAllDeps(registry, k8sMgr, clusterRepo, approvalRepo, auditRepo, policyRepo, retriever, cfg.Workspace.Dir)
-	operator.RegisterTools(registry, cfg.Workspace.Dir, sandboxRunner)
-	helm.RegisterTools(registry, cfg.Workspace.Dir, policyRepo)
 
 	engine := agent.NewEngine(llmProvider, registry, auditRepo, cfg.Agent.MaxIterations, logger)
 	engine.SetRetriever(retriever)
 
 	mcpServer := mcp.NewServer(registry, "0.4.0")
 	mcpServer.ConfigureContext(clusterRepo, auditRepo, knowledgeRepo, cfg.Workspace.Dir)
-	evalSuite := evals.NewSuite(retriever, registry, cfg.Sandbox)
+	evalSuite := evals.NewSuite(retriever, registry)
 	evalSuite.SetProvider(llmProvider)
 	evalSuite.SetMaxIterations(cfg.Agent.MaxIterations)
 
@@ -100,8 +94,6 @@ func main() {
 		k8sMgr,
 		engine,
 		cipher,
-		cfg.Workspace.Dir,
-		sandboxRunner,
 	)
 	svc.ConfigurePhase3(knowledgeRepo, policyRepo, retriever, mcpServer, evalSuite)
 

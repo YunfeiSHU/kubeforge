@@ -17,7 +17,6 @@ type Config struct {
 	Agent     AgentConfig     `mapstructure:"agent"`
 	Security  SecurityConfig  `mapstructure:"security"`
 	Workspace WorkspaceConfig `mapstructure:"workspace"`
-	Sandbox   SandboxConfig   `mapstructure:"sandbox"`
 }
 
 type ServerConfig struct {
@@ -69,13 +68,6 @@ type WorkspaceConfig struct {
 	Dir string `mapstructure:"dir"`
 }
 
-type SandboxConfig struct {
-	Driver         string `mapstructure:"driver"` // local | docker
-	DockerImage    string `mapstructure:"docker_image"`
-	TimeoutSeconds int    `mapstructure:"timeout_seconds"`
-	AllowNetwork   bool   `mapstructure:"allow_network"`
-}
-
 func Load(configPath string) (*Config, error) {
 	// Auto-load local .env if present (OS env vars take precedence).
 	loadDotEnv(".env")
@@ -104,10 +96,6 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("security.allow_prod_write", false)
 	v.SetDefault("security.api_token", "")
 	v.SetDefault("workspace.dir", "./workspace")
-	v.SetDefault("sandbox.driver", "local")
-	v.SetDefault("sandbox.docker_image", "golang:1.26-alpine")
-	v.SetDefault("sandbox.timeout_seconds", 45)
-	v.SetDefault("sandbox.allow_network", false)
 
 	if configPath != "" {
 		v.SetConfigFile(configPath)

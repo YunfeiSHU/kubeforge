@@ -36,9 +36,3 @@ security:
 
 workspace:
   dir: "./workspace"
-
-sandbox:
-  driver: "local" # local | docker
-  docker_image: "golang:1.26-alpine"
-  timeout_seconds: 45
-  allow_network: false

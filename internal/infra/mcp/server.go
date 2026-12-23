@@ -41,7 +41,7 @@ type RPCError struct {
 }
 
 // Server exposes KubeForge's governed Tool Registry, Knowledge/Workspace Resources,
-// and K8s Workflow Prompts over the standard MCP JSON-RPC 2.0 protocol.
+// and K8s incident diagnosis/remediation prompts over the standard MCP JSON-RPC 2.0 protocol.
 type Server struct {
 	registry      *tools.Registry
 	version       string
@@ -379,14 +379,6 @@ func (s *Server) handlePromptsList(req Request) *Response {
 			},
 		},
 		{
-			"name":        "operator-development",
-			"description": "Scaffold a Kubebuilder Operator, run AST audit and sandbox go vet/go test self-healing loop",
-			"arguments": []map[string]any{
-				{"name": "kind", "description": "CRD Kind (PascalCase, e.g. RedisCluster)", "required": true},
-				{"name": "group", "description": "CRD API group (e.g. cache.kubeforge.io)", "required": false},
-			},
-		},
-		{
 			"name":        "cluster-diagnostics",
 			"description": "Read-only diagnostic runbook inspecting events, workloads, resource YAML, and previous pod logs",
 			"arguments": []map[string]any{
@@ -427,14 +419,6 @@ func (s *Server) handlePromptsGet(req Request) *Response {
 				"3. Author production-hardened Deployment + ClusterIP Service + PDB for %q (non-root, pinned tag, probes, resources).\n"+
 				"4. Validate with manifest_validate, preview with manifest_dry_run_diff, and submit L2 approval via k8s_propose_apply.",
 			arg("namespace", "default"), arg("app_name", "web-api"),
-		)
-	case "operator-development":
-		desc = "K8s Operator & CRD self-healing workflow"
-		userText = fmt.Sprintf(
-			"1. Call operator_scaffold for Kind=%q Group=%q.\n"+
-				"2. Run operator_ast_inspect and sandbox_run_go_check (action=all).\n"+
-				"3. Iteratively fix any compiler/test findings until passed=true, then validate CRD/RBAC YAML via manifest_validate.",
-			arg("kind", "AppCluster"), arg("group", "apps.kubeforge.io"),
 		)
 	case "cluster-diagnostics":
 		desc = "Read-only K8s diagnostics runbook"

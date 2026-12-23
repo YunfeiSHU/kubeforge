@@ -88,14 +88,6 @@ func NewRouterWithOptions(svc *application.Service, opts RouterOptions) *gin.Eng
 		// Direct Manifest Validation
 		api.POST("/manifests/validate", h.validateManifest)
 
-		// Phase 2: Workspace Operator IDE & Sandbox Checks
-		api.GET("/workspace/files", h.listWorkspace)
-		api.GET("/workspace/file", h.readWorkspaceFile)
-		api.PUT("/workspace/file", h.writeWorkspaceFile)
-		api.DELETE("/workspace/file", h.deleteWorkspaceFile)
-		api.POST("/workspace/ast-inspect", h.inspectOperatorAST)
-		api.POST("/workspace/sandbox-check", h.runSandboxCheck)
-
 		// L2 Approvals
 		api.GET("/approvals/pending", h.listPendingApprovals)
 		api.POST("/approvals/:id/approve", h.approveRequest)
@@ -421,83 +413,6 @@ func (h *Handler) listAuditLogs(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"audit_logs": logs})
-}
-
-func (h *Handler) listWorkspace(c *gin.Context) {
-	ov, err := h.svc.ListWorkspaceFiltered(c.Request.Context(), c.Query("prefix"))
-	if err != nil {
-		writeErr(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, ov)
-}
-
-func (h *Handler) readWorkspaceFile(c *gin.Context) {
-	relPath := c.Query("path")
-	content, err := h.svc.ReadWorkspaceFile(relPath)
-	if err != nil {
-		writeErr(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"path": relPath, "content": content})
-}
-
-func (h *Handler) writeWorkspaceFile(c *gin.Context) {
-	var req struct {
-		Path    string `json:"path" binding:"required"`
-		Content string `json:"content"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-	if err := h.svc.WriteWorkspaceFile(req.Path, req.Content); err != nil {
-		writeErr(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"status": "saved", "path": req.Path})
-}
-
-func (h *Handler) deleteWorkspaceFile(c *gin.Context) {
-	relPath := c.Query("path")
-	if err := h.svc.DeleteWorkspaceFile(relPath); err != nil {
-		writeErr(c, err)
-		return
-	}
-	c.Status(http.StatusNoContent)
-}
-
-func (h *Handler) inspectOperatorAST(c *gin.Context) {
-	var req struct {
-		ProjectDir string `json:"project_dir" binding:"required"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-	report, err := h.svc.InspectOperatorAST(req.ProjectDir)
-	if err != nil {
-		writeErr(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, report)
-}
-
-func (h *Handler) runSandboxCheck(c *gin.Context) {
-	var req struct {
-		ProjectDir string `json:"project_dir" binding:"required"`
-		Action     string `json:"action"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-	res, err := h.svc.RunSandboxGoCheck(c.Request.Context(), req.ProjectDir, req.Action)
-	if err != nil {
-		writeErr(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, res)
 }
 
 func (h *Handler) listKnowledge(c *gin.Context) {

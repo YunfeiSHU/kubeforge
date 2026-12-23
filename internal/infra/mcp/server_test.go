@@ -16,7 +16,6 @@ import (
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/persistence"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/rag"
 	"github.com/kubeforge/k8s-dev-agent/internal/tools"
-	"github.com/kubeforge/k8s-dev-agent/internal/tools/helm"
 	"github.com/kubeforge/k8s-dev-agent/pkg/crypto"
 )
 
@@ -62,7 +61,6 @@ func TestMCPClusterContextAuditResourcesAndPrompts(t *testing.T) {
 	k8sMgr := k8sclient.NewManager(cipher, false)
 	reg := tools.NewRegistry()
 	tools.RegisterBuiltinsWithAllDeps(reg, k8sMgr, clusterRepo, approvalRepo, auditRepo, policyRepo, retriever, wsDir)
-	helm.RegisterTools(reg, wsDir, policyRepo)
 
 	srv := mcp.NewServer(reg, "0.4.0")
 	srv.ConfigureContext(clusterRepo, auditRepo, knowledgeRepo, wsDir)
@@ -73,6 +71,13 @@ func TestMCPClusterContextAuditResourcesAndPrompts(t *testing.T) {
 	for _, capName := range []string{`"tools"`, `"resources"`, `"prompts"`} {
 		if !strings.Contains(string(initBytes), capName) {
 			t.Fatalf("initialize missing capability %s: %s", capName, string(initBytes))
+		}
+	}
+	toolsListResp := srv.Handle(ctx, mcp.Request{JSONRPC: "2.0", ID: 11, Method: "tools/list"})
+	toolsListBytes, _ := json.Marshal(toolsListResp.Result)
+	for _, removedTool := range []string{"operator_scaffold", "operator_ast_inspect", "sandbox_run_go_check", "helm_scaffold", "workspace_save_manifest"} {
+		if strings.Contains(string(toolsListBytes), removedTool) {
+			t.Fatalf("tools/list should not expose removed tool %q: %s", removedTool, string(toolsListBytes))
 		}
 	}
 
@@ -143,6 +148,9 @@ data:
 	pListBytes, _ := json.Marshal(pListResp.Result)
 	if !strings.Contains(string(pListBytes), "production-manifest") {
 		t.Fatalf("expected production-manifest prompt, got: %s", string(pListBytes))
+	}
+	if strings.Contains(string(pListBytes), "operator-development") || strings.Contains(string(pListBytes), "operator_scaffold") {
+		t.Fatalf("prompts/list should not expose removed operator-development prompt: %s", string(pListBytes))
 	}
 	pGetParams, _ := json.Marshal(map[string]any{
 		"name":      "cluster-diagnostics",

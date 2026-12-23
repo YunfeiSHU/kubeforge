@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,10 +14,9 @@ import (
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/rag"
 	"github.com/kubeforge/k8s-dev-agent/internal/tools/manifest"
 	"github.com/kubeforge/k8s-dev-agent/pkg/k8sdiff"
-	"github.com/kubeforge/k8s-dev-agent/pkg/safepath"
 )
 
-// RegisterBuiltins registers all L0/L1/L2 Kubernetes development tools.
+// RegisterBuiltins registers all L0/L2 Kubernetes diagnostic and remediation tools.
 func RegisterBuiltins(
 	reg *Registry,
 	k8sMgr *k8sclient.Manager,
@@ -63,7 +60,6 @@ func RegisterBuiltinsWithAllDeps(
 	reg.Register(&getPodLogsTool{k8sMgr: k8sMgr, clusterRepo: clusterRepo})
 	reg.Register(&validateManifestTool{policyRepo: policyRepo})
 	reg.Register(&dryRunDiffTool{k8sMgr: k8sMgr, clusterRepo: clusterRepo, policyRepo: policyRepo})
-	reg.Register(&saveWorkspaceManifestTool{workspaceDir: workspaceDir})
 	reg.Register(&proposeApplyTool{
 		k8sMgr:       k8sMgr,
 		clusterRepo:  clusterRepo,
@@ -101,7 +97,7 @@ type listClustersTool struct {
 	clusterRepo domain.ClusterRepository
 }
 
-func (t *listClustersTool) Name() string               { return "k8s_list_clusters" }
+func (t *listClustersTool) Name() string                { return "k8s_list_clusters" }
 func (t *listClustersTool) RiskLevel() domain.RiskLevel { return domain.RiskL0ReadOnly }
 func (t *listClustersTool) Description() string {
 	return "List all Kubernetes clusters registered in KubeForge (ID, name, environment, context, default namespace, read_only flag) so you can target a specific cluster via cluster_id."
@@ -131,7 +127,7 @@ type clusterOverviewTool struct {
 	clusterRepo domain.ClusterRepository
 }
 
-func (t *clusterOverviewTool) Name() string               { return "k8s_cluster_overview" }
+func (t *clusterOverviewTool) Name() string                { return "k8s_cluster_overview" }
 func (t *clusterOverviewTool) RiskLevel() domain.RiskLevel { return domain.RiskL0ReadOnly }
 func (t *clusterOverviewTool) Description() string {
 	return "Inspect the connected Kubernetes cluster version, namespaces, storageClasses, ingressClasses, installed CRDs, deployments, services, pods, and warning events."
@@ -179,7 +175,7 @@ type listResourcesTool struct {
 	clusterRepo domain.ClusterRepository
 }
 
-func (t *listResourcesTool) Name() string               { return "k8s_list_resources" }
+func (t *listResourcesTool) Name() string                { return "k8s_list_resources" }
 func (t *listResourcesTool) RiskLevel() domain.RiskLevel { return domain.RiskL0ReadOnly }
 func (t *listResourcesTool) Description() string {
 	return "List Kubernetes resources in a namespace or cluster scope (supports pods, deployments, statefulsets, daemonsets, jobs, cronjobs, services, ingresses, pvc, hpa, pdb, events, crds, configmaps, or any custom resource as 'group/version/Kind')."
@@ -221,7 +217,7 @@ type getResourceTool struct {
 	clusterRepo domain.ClusterRepository
 }
 
-func (t *getResourceTool) Name() string               { return "k8s_get_resource" }
+func (t *getResourceTool) Name() string                { return "k8s_get_resource" }
 func (t *getResourceTool) RiskLevel() domain.RiskLevel { return domain.RiskL0ReadOnly }
 func (t *getResourceTool) Description() string {
 	return "Fetch a single Kubernetes resource (built-in or Custom Resource) as clean YAML for inspection/debugging. Secret data fields are automatically redacted."
@@ -265,7 +261,7 @@ type getPodLogsTool struct {
 	clusterRepo domain.ClusterRepository
 }
 
-func (t *getPodLogsTool) Name() string               { return "k8s_get_pod_logs" }
+func (t *getPodLogsTool) Name() string                { return "k8s_get_pod_logs" }
 func (t *getPodLogsTool) RiskLevel() domain.RiskLevel { return domain.RiskL0ReadOnly }
 func (t *getPodLogsTool) Description() string {
 	return "Read recent tail logs from a Pod container for debugging (supports previous=true for CrashLoopBackOff diagnostics)."
@@ -314,7 +310,7 @@ type validateManifestTool struct {
 	policyRepo domain.PolicyRepository
 }
 
-func (t *validateManifestTool) Name() string               { return "manifest_validate" }
+func (t *validateManifestTool) Name() string                { return "manifest_validate" }
 func (t *validateManifestTool) RiskLevel() domain.RiskLevel { return domain.RiskL0ReadOnly }
 func (t *validateManifestTool) Description() string {
 	return "Statically validate Kubernetes YAML syntax, required fields, security guardrails (non-root, no privileged, no RBAC wildcards), production best practices, and active enterprise compliance policies."
@@ -355,7 +351,7 @@ type dryRunDiffTool struct {
 	policyRepo  domain.PolicyRepository
 }
 
-func (t *dryRunDiffTool) Name() string               { return "manifest_dry_run_diff" }
+func (t *dryRunDiffTool) Name() string                { return "manifest_dry_run_diff" }
 func (t *dryRunDiffTool) RiskLevel() domain.RiskLevel { return domain.RiskL0ReadOnly }
 func (t *dryRunDiffTool) Description() string {
 	return "Run static validation, policy compliance check, and Server-Side Apply Dry-Run against the attached cluster to preview the exact Unified Diff without mutating the cluster."
@@ -411,51 +407,6 @@ func (t *dryRunDiffTool) Execute(ctx context.Context, ec *ExecContext, argsJSON 
 	return string(b), nil
 }
 
-// --- L1: workspace_save_manifest ---
-
-type saveWorkspaceManifestTool struct {
-	workspaceDir string
-}
-
-func (t *saveWorkspaceManifestTool) Name() string               { return "workspace_save_manifest" }
-func (t *saveWorkspaceManifestTool) RiskLevel() domain.RiskLevel { return domain.RiskL1Sandbox }
-func (t *saveWorkspaceManifestTool) Description() string {
-	return "Save generated Kubernetes YAML or Helm template into the sandboxed local workspace directory."
-}
-func (t *saveWorkspaceManifestTool) ParametersSchema() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"relative_path": map[string]any{"type": "string", "description": "Relative path inside workspace, e.g. manifests/nginx/deployment.yaml"},
-			"content":       map[string]any{"type": "string"},
-		},
-		"required": []string{"relative_path", "content"},
-	}
-}
-func (t *saveWorkspaceManifestTool) Execute(_ context.Context, ec *ExecContext, argsJSON string) (string, error) {
-	args, err := unmarshalArgs[struct {
-		RelativePath string `json:"relative_path"`
-		Content      string `json:"content"`
-	}](argsJSON)
-	if err != nil {
-		return "", err
-	}
-	target, cleanRel, err := safepath.Resolve(t.workspaceDir, args.RelativePath, false)
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", domain.ErrForbidden, err)
-	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(target, []byte(args.Content), 0o644); err != nil {
-		return "", err
-	}
-	if ec.OnArtifactYAML != nil && (strings.HasSuffix(cleanRel, ".yaml") || strings.HasSuffix(cleanRel, ".yml")) {
-		ec.OnArtifactYAML(args.Content)
-	}
-	return fmt.Sprintf("Saved %d bytes to workspace/%s", len(args.Content), cleanRel), nil
-}
-
 // --- L2: k8s_propose_apply (Human-in-the-Loop Gate) ---
 
 type proposeApplyTool struct {
@@ -466,7 +417,7 @@ type proposeApplyTool struct {
 	policyRepo   domain.PolicyRepository
 }
 
-func (t *proposeApplyTool) Name() string               { return "k8s_propose_apply" }
+func (t *proposeApplyTool) Name() string                { return "k8s_propose_apply" }
 func (t *proposeApplyTool) RiskLevel() domain.RiskLevel { return domain.RiskL2Mutate }
 func (t *proposeApplyTool) Description() string {
 	return "Propose applying a validated Kubernetes YAML manifest to the target cluster. This creates an L2 Human-in-the-Loop Approval Request with Unified Diff and waits for explicit human approval before any cluster mutation occurs."
@@ -589,10 +540,10 @@ type knowledgeSearchTool struct {
 	retriever *rag.Retriever
 }
 
-func (t *knowledgeSearchTool) Name() string               { return "knowledge_search" }
+func (t *knowledgeSearchTool) Name() string                { return "knowledge_search" }
 func (t *knowledgeSearchTool) RiskLevel() domain.RiskLevel { return domain.RiskL0ReadOnly }
 func (t *knowledgeSearchTool) Description() string {
-	return "Search the team's Kubernetes engineering knowledge base (internal security baselines, Operator conventions, Helm/Redis guidelines)."
+	return "Search the team's Kubernetes engineering knowledge base (internal security baselines, incident diagnostics, and compliant manifest remediation guidelines)."
 }
 func (t *knowledgeSearchTool) ParametersSchema() map[string]any {
 	return map[string]any{

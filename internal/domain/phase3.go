@@ -5,11 +5,11 @@ import (
 	"time"
 )
 
-// KnowledgeDoc stores team K8s engineering standards, Helm guidelines, CRD conventions, or runbooks for RAG.
+// KnowledgeDoc stores team K8s engineering standards, incident runbooks, and compliance guidelines for RAG.
 type KnowledgeDoc struct {
 	ID            string    `json:"id"`
 	Title         string    `json:"title"`
-	Category      string    `json:"category"` // "manifest" | "operator" | "security" | "helm"
+	Category      string    `json:"category"` // "manifest" | "incident" | "security" | "operator"
 	Tags          string    `json:"tags"`
 	Content       string    `json:"content"`
 	EmbeddingJSON string    `json:"-"` // Optional JSON-serialized dense vector embedding

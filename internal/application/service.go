@@ -15,27 +15,24 @@ import (
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/k8sclient"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/mcp"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/rag"
-	"github.com/kubeforge/k8s-dev-agent/internal/infra/sandbox"
 	"github.com/kubeforge/k8s-dev-agent/internal/tools/manifest"
 	"github.com/kubeforge/k8s-dev-agent/pkg/crypto"
 )
 
 type Service struct {
-	clusters      domain.ClusterRepository
-	sessions      domain.SessionRepository
-	messages      domain.MessageRepository
-	approvals     domain.ApprovalRepository
-	audits        domain.AuditRepository
-	knowledge     domain.KnowledgeRepository
-	policies      domain.PolicyRepository
-	retriever     *rag.Retriever
-	mcpServer     *mcp.Server
-	evalSuite     *evals.Suite
-	k8sMgr        *k8sclient.Manager
-	engine        *agent.Engine
-	cipher        *crypto.Cipher
-	workspaceDir  string
-	sandboxRunner *sandbox.Runner
+	clusters  domain.ClusterRepository
+	sessions  domain.SessionRepository
+	messages  domain.MessageRepository
+	approvals domain.ApprovalRepository
+	audits    domain.AuditRepository
+	knowledge domain.KnowledgeRepository
+	policies  domain.PolicyRepository
+	retriever *rag.Retriever
+	mcpServer *mcp.Server
+	evalSuite *evals.Suite
+	k8sMgr    *k8sclient.Manager
+	engine    *agent.Engine
+	cipher    *crypto.Cipher
 }
 
 func NewService(
@@ -47,20 +44,16 @@ func NewService(
 	k8sMgr *k8sclient.Manager,
 	engine *agent.Engine,
 	cipher *crypto.Cipher,
-	workspaceDir string,
-	sandboxRunner *sandbox.Runner,
 ) *Service {
 	return &Service{
-		clusters:      clusters,
-		sessions:      sessions,
-		messages:      messages,
-		approvals:     approvals,
-		audits:        audits,
-		k8sMgr:        k8sMgr,
-		engine:        engine,
-		cipher:        cipher,
-		workspaceDir:  workspaceDir,
-		sandboxRunner: sandboxRunner,
+		clusters:  clusters,
+		sessions:  sessions,
+		messages:  messages,
+		approvals: approvals,
+		audits:    audits,
+		k8sMgr:    k8sMgr,
+		engine:    engine,
+		cipher:    cipher,
 	}
 }
 
@@ -244,7 +237,7 @@ func (s *Service) UpdateSession(ctx context.Context, id string, in UpdateSession
 	}
 	if in.Mode != nil {
 		switch *in.Mode {
-		case "auto", "manifest", "operator", "debug":
+		case "auto", "manifest", "debug":
 			sess.Mode = *in.Mode
 		default:
 			return nil, fmt.Errorf("%w: unsupported mode %q", domain.ErrInvalidInput, *in.Mode)

@@ -19,7 +19,6 @@ type RiskLevel string
 
 const (
 	RiskL0ReadOnly RiskLevel = "L0" // Auto-executed read-only / dry-run / lint
-	RiskL1Sandbox  RiskLevel = "L1" // Local workspace generation / sandbox test
 	RiskL2Mutate   RiskLevel = "L2" // Cluster apply/patch/delete -> requires human approval
 )
 
@@ -58,7 +57,7 @@ type Session struct {
 	ID        string    `json:"id"`
 	Title     string    `json:"title"`
 	ClusterID string    `json:"cluster_id"`
-	Mode      string    `json:"mode"` // "manifest" | "operator" | "debug"
+	Mode      string    `json:"mode"` // "auto" | "manifest" | "debug"
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }

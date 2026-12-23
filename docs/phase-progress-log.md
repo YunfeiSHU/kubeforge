@@ -10,8 +10,8 @@
 | 阶段 | 名称 | 状态 | Commit / Tag | 验收结论 |
 | :--- | :--- | :---: | :--- | :--- |
 | **Phase 0** | Git 基线建仓、备份标签与设计 RFC 落盘 | ✅ Done | `archive/pre-eino-platform` | 基线 `go test ./...` 全绿 |
-| **Phase 1A** | 仓库安全瘦身（剥离 Operator/Sandbox/Helm，保留 GitOps） | ⏳ Pending | — | — |
-| **Phase 1B** | 单库底座升级（Runs/Events/CheckPointStore/Spans/CAS Approval） | ⏳ Pending | — | — |
+| **Phase 1A** | 仓库安全瘦身（剥离 Operator/Sandbox/Helm，保留 GitOps） | ✅ Done | `refactor(phase-1a)` | `go build` & `go test -count=1 ./...` 11/11 包全绿 |
+| **Phase 1B** | 单库底座升级（Runs/Events/CheckPointStore/Spans/CAS Approval） | 🔄 In Progress | — | — |
 | **Phase 2A** | 引入 CloudWeGo Eino、LLM 适配与 7 节点 StateGraph 核心编排 | ⏳ Pending | — | — |
 | **Phase 2B** | Interrupt/Resume 审批闭环、集群 RV 漂移校验、GitOps 双轨与 PostFixVerifier | ⏳ Pending | — | — |
 | **Phase 3** | KV Cache Static Prefix + 三阶梯上下文压缩 + 变更溯源工具 + Runbook 混合检索 | ⏳ Pending | — | — |
@@ -29,3 +29,16 @@
 - **基线验证**：
   - 命令：`go test ./...`
   - 结果：14/14 测试包全绿（`agent`, `config`, `evals`, `gitops`, `k8sclient`, `llm`, `mcp`, `rag`, `sandbox`, `http`, `helm`, `manifest`, `operator`, `crypto`, `safepath`）
+
+---
+
+## Phase 1A：仓库安全瘦身（剥离非主线平台模块，保留 GitOps）
+- **时间**：2026-12-23
+- **执行者**：DS Worker（`sessionId=f585887d-061b-4009-acd6-a3841136aa25`, `taskKey=PHASE-1A-SLIMDOWN`, `effort=high`）+ 主控白盒验收与提交
+- **核心动作**：
+  - 主控 `git rm` 移除已备份于 `archive/pre-eino-platform` 的 11 个非主线文件（`internal/tools/operator/*`、`internal/infra/sandbox/*`、`internal/tools/helm/*`、`internal/application/workspace.go`、`deploy/docker/Dockerfile.sandbox`），完整保留 `internal/infra/gitops/`。
+  - DS 清理 20 个 Go 后端文件与配置（`cmd/server`、`cmd/mcp`、`config.yaml`、`internal/config`、`internal/application/service.go`、`internal/interfaces/http/router.go`、`internal/agent/*`、`internal/tools/builtin.go`、`internal/infra/llm/client.go`、`internal/infra/mcp/server.go`、`internal/evals/*`），移除 `/api/v1/workspace/*` 路由及 `OperatorCoder` / `Helm` / `Sandbox` 依赖，收敛角色为 `ClusterInspector` + `ManifestEngineer`。
+- **主控白盒验收**：
+  - 边界审查：`git status --short` 确认 `web/`、`docs/`、`internal/infra/gitops/` 零越界改动。
+  - 实测命令：`go build ./...` && `go test -count=1 ./...`
+  - 结果：11/11 测试包全绿（`agent`, `config`, `evals`, `gitops`, `k8sclient`, `llm`, `mcp`, `rag`, `http`, `manifest`, `crypto`, `safepath`）。
