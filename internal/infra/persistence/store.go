@@ -1,0 +1,390 @@
+package persistence
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/kubeforge/k8s-dev-agent/internal/domain"
+)
+
+type Store struct {
+	db *gorm.DB
+}
+
+func NewStore(db *gorm.DB) *Store {
+	return &Store{db: db}
+}
+
+// --- ClusterRepository ---
+
+func (s *Store) CreateCluster(ctx context.Context, c *domain.Cluster) error {
+	m := ClusterModel{
+		ID:            c.ID,
+		Name:          c.Name,
+		Environment:   string(c.Environment),
+		Source:        c.Source,
+		ContextName:   c.ContextName,
+		ServerURL:     c.ServerURL,
+		Namespace:     c.Namespace,
+		KubeconfigEnc: c.KubeconfigEnc,
+		ReadOnly:      c.ReadOnly,
+		DeliveryMode:  c.DeliveryMode,
+		GitRepo:       c.GitRepo,
+		GitBranch:     c.GitBranch,
+		GitPathPrefix: c.GitPathPrefix,
+		GitAPIBaseURL: c.GitAPIBaseURL,
+		GitTokenEnc:   c.GitTokenEnc,
+		CreatedAt:     c.CreatedAt,
+		UpdatedAt:     c.UpdatedAt,
+	}
+	return s.db.WithContext(ctx).Create(&m).Error
+}
+
+func (s *Store) GetClusterByID(ctx context.Context, id string) (*domain.Cluster, error) {
+	var m ClusterModel
+	err := s.db.WithContext(ctx).First(&m, "id = ?", id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return toDomainCluster(&m), nil
+}
+
+func (s *Store) ListClusters(ctx context.Context) ([]*domain.Cluster, error) {
+	var models []ClusterModel
+	if err := s.db.WithContext(ctx).Order("created_at desc").Find(&models).Error; err != nil {
+		return nil, err
+	}
+	out := make([]*domain.Cluster, 0, len(models))
+	for i := range models {
+		out = append(out, toDomainCluster(&models[i]))
+	}
+	return out, nil
+}
+
+func (s *Store) DeleteCluster(ctx context.Context, id string) error {
+	return s.db.WithContext(ctx).Delete(&ClusterModel{}, "id = ?", id).Error
+}
+
+func toDomainCluster(m *ClusterModel) *domain.Cluster {
+	mode := m.DeliveryMode
+	if mode == "" {
+		mode = "direct_apply"
+	}
+	return &domain.Cluster{
+		ID:            m.ID,
+		Name:          m.Name,
+		Environment:   domain.ClusterEnv(m.Environment),
+		Source:        m.Source,
+		ContextName:   m.ContextName,
+		ServerURL:     m.ServerURL,
+		Namespace:     m.Namespace,
+		KubeconfigEnc: m.KubeconfigEnc,
+		ReadOnly:      m.ReadOnly,
+		DeliveryMode:  mode,
+		GitRepo:       m.GitRepo,
+		GitBranch:     m.GitBranch,
+		GitPathPrefix: m.GitPathPrefix,
+		GitAPIBaseURL: m.GitAPIBaseURL,
+		GitTokenEnc:   m.GitTokenEnc,
+		CreatedAt:     m.CreatedAt,
+		UpdatedAt:     m.UpdatedAt,
+	}
+}
+
+// --- SessionRepository ---
+
+func (s *Store) CreateSession(ctx context.Context, sess *domain.Session) error {
+	m := SessionModel{
+		ID:        sess.ID,
+		Title:     sess.Title,
+		ClusterID: sess.ClusterID,
+		Mode:      sess.Mode,
+		CreatedAt: sess.CreatedAt,
+		UpdatedAt: sess.UpdatedAt,
+	}
+	return s.db.WithContext(ctx).Create(&m).Error
+}
+
+func (s *Store) GetSessionByID(ctx context.Context, id string) (*domain.Session, error) {
+	var m SessionModel
+	err := s.db.WithContext(ctx).First(&m, "id = ?", id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return toDomainSession(&m), nil
+}
+
+func (s *Store) ListSessions(ctx context.Context) ([]*domain.Session, error) {
+	var models []SessionModel
+	if err := s.db.WithContext(ctx).Order("updated_at desc").Find(&models).Error; err != nil {
+		return nil, err
+	}
+	out := make([]*domain.Session, 0, len(models))
+	for i := range models {
+		out = append(out, toDomainSession(&models[i]))
+	}
+	return out, nil
+}
+
+func (s *Store) UpdateSession(ctx context.Context, sess *domain.Session) error {
+	return s.db.WithContext(ctx).Model(&SessionModel{}).Where("id = ?", sess.ID).Updates(map[string]any{
+		"title":      sess.Title,
+		"cluster_id": sess.ClusterID,
+		"mode":       sess.Mode,
+		"updated_at": sess.UpdatedAt,
+	}).Error
+}
+
+func (s *Store) DeleteSession(ctx context.Context, id string) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Delete(&MessageModel{}, "session_id = ?", id).Error; err != nil {
+			return err
+		}
+		if err := tx.Delete(&ApprovalModel{}, "session_id = ?", id).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&SessionModel{}, "id = ?", id).Error
+	})
+}
+
+func toDomainSession(m *SessionModel) *domain.Session {
+	return &domain.Session{
+		ID:        m.ID,
+		Title:     m.Title,
+		ClusterID: m.ClusterID,
+		Mode:      m.Mode,
+		CreatedAt: m.CreatedAt,
+		UpdatedAt: m.UpdatedAt,
+	}
+}
+
+// --- MessageRepository ---
+
+func (s *Store) CreateMessage(ctx context.Context, msg *domain.Message) error {
+	m := MessageModel{
+		ID:           msg.ID,
+		SessionID:    msg.SessionID,
+		Role:         string(msg.Role),
+		Content:      msg.Content,
+		ToolName:     msg.ToolName,
+		ToolCallID:   msg.ToolCallID,
+		ToolArgsJSON: msg.ToolArgsJSON,
+		ArtifactYAML: msg.ArtifactYAML,
+		CreatedAt:    msg.CreatedAt,
+	}
+	return s.db.WithContext(ctx).Create(&m).Error
+}
+
+func (s *Store) ListMessagesBySession(ctx context.Context, sessionID string) ([]*domain.Message, error) {
+	var models []MessageModel
+	if err := s.db.WithContext(ctx).Where("session_id = ?", sessionID).Order("created_at asc").Find(&models).Error; err != nil {
+		return nil, err
+	}
+	out := make([]*domain.Message, 0, len(models))
+	for i := range models {
+		out = append(out, &domain.Message{
+			ID:           models[i].ID,
+			SessionID:    models[i].SessionID,
+			Role:         domain.MessageRole(models[i].Role),
+			Content:      models[i].Content,
+			ToolName:     models[i].ToolName,
+			ToolCallID:   models[i].ToolCallID,
+			ToolArgsJSON: models[i].ToolArgsJSON,
+			ArtifactYAML: models[i].ArtifactYAML,
+			CreatedAt:    models[i].CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+// --- ApprovalRepository ---
+
+func (s *Store) CreateApproval(ctx context.Context, a *domain.ApprovalRequest) error {
+	m := ApprovalModel{
+		ID:              a.ID,
+		SessionID:       a.SessionID,
+		ClusterID:       a.ClusterID,
+		Action:          a.Action,
+		Namespace:       a.Namespace,
+		Summary:         a.Summary,
+		RiskLevel:       string(a.RiskLevel),
+		RiskNotes:       a.RiskNotes,
+		ManifestYAML:    a.ManifestYAML,
+		PreviousYAML:    a.PreviousYAML,
+		ProjectedYAML:   a.ProjectedYAML,
+		UnifiedDiff:     a.UnifiedDiff,
+		ValidationNotes: a.ValidationNotes,
+		Status:          string(a.Status),
+		ReviewerComment: a.ReviewerComment,
+		ExecutionOutput: a.ExecutionOutput,
+		CreatedAt:       a.CreatedAt,
+		UpdatedAt:       a.UpdatedAt,
+	}
+	return s.db.WithContext(ctx).Create(&m).Error
+}
+
+func (s *Store) GetApprovalByID(ctx context.Context, id string) (*domain.ApprovalRequest, error) {
+	var m ApprovalModel
+	err := s.db.WithContext(ctx).First(&m, "id = ?", id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return toDomainApproval(&m), nil
+}
+
+func (s *Store) ListApprovalsBySession(ctx context.Context, sessionID string) ([]*domain.ApprovalRequest, error) {
+	var models []ApprovalModel
+	if err := s.db.WithContext(ctx).Where("session_id = ?", sessionID).Order("created_at desc").Find(&models).Error; err != nil {
+		return nil, err
+	}
+	out := make([]*domain.ApprovalRequest, 0, len(models))
+	for i := range models {
+		out = append(out, toDomainApproval(&models[i]))
+	}
+	return out, nil
+}
+
+func (s *Store) ListPendingApprovals(ctx context.Context) ([]*domain.ApprovalRequest, error) {
+	var models []ApprovalModel
+	if err := s.db.WithContext(ctx).Where("status = ?", string(domain.ApprovalPending)).Order("created_at desc").Find(&models).Error; err != nil {
+		return nil, err
+	}
+	out := make([]*domain.ApprovalRequest, 0, len(models))
+	for i := range models {
+		out = append(out, toDomainApproval(&models[i]))
+	}
+	return out, nil
+}
+
+func (s *Store) ClaimPendingApproval(ctx context.Context, id string, nextStatus domain.ApprovalStatus, comment string) (bool, error) {
+	tx := s.db.WithContext(ctx).Model(&ApprovalModel{}).
+		Where("id = ? AND status = ?", id, string(domain.ApprovalPending)).
+		Updates(map[string]any{
+			"status":           string(nextStatus),
+			"reviewer_comment": comment,
+			"updated_at":       time.Now(),
+		})
+	if tx.Error != nil {
+		return false, tx.Error
+	}
+	return tx.RowsAffected == 1, nil
+}
+
+func (s *Store) UpdateApproval(ctx context.Context, a *domain.ApprovalRequest) error {
+	return s.db.WithContext(ctx).Model(&ApprovalModel{}).Where("id = ?", a.ID).Updates(map[string]any{
+		"status":           string(a.Status),
+		"reviewer_comment": a.ReviewerComment,
+		"execution_output": a.ExecutionOutput,
+		"updated_at":       a.UpdatedAt,
+	}).Error
+}
+
+func toDomainApproval(m *ApprovalModel) *domain.ApprovalRequest {
+	return &domain.ApprovalRequest{
+		ID:              m.ID,
+		SessionID:       m.SessionID,
+		ClusterID:       m.ClusterID,
+		Action:          m.Action,
+		Namespace:       m.Namespace,
+		Summary:         m.Summary,
+		RiskLevel:       domain.RiskLevel(m.RiskLevel),
+		RiskNotes:       m.RiskNotes,
+		ManifestYAML:    m.ManifestYAML,
+		PreviousYAML:    m.PreviousYAML,
+		ProjectedYAML:   m.ProjectedYAML,
+		UnifiedDiff:     m.UnifiedDiff,
+		ValidationNotes: m.ValidationNotes,
+		Status:          domain.ApprovalStatus(m.Status),
+		ReviewerComment: m.ReviewerComment,
+		ExecutionOutput: m.ExecutionOutput,
+		CreatedAt:       m.CreatedAt,
+		UpdatedAt:       m.UpdatedAt,
+	}
+}
+
+// --- AuditRepository ---
+
+func (s *Store) CreateAuditLog(ctx context.Context, log *domain.AuditLog) error {
+	m := AuditLogModel{
+		ID:        log.ID,
+		SessionID: log.SessionID,
+		ClusterID: log.ClusterID,
+		Actor:     log.Actor,
+		Action:    log.Action,
+		RiskLevel: string(log.RiskLevel),
+		Detail:    log.Detail,
+		Status:    log.Status,
+		CreatedAt: log.CreatedAt,
+	}
+	return s.db.WithContext(ctx).Create(&m).Error
+}
+
+func (s *Store) ListRecentAuditLogs(ctx context.Context, limit int) ([]*domain.AuditLog, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var models []AuditLogModel
+	if err := s.db.WithContext(ctx).Order("created_at desc").Limit(limit).Find(&models).Error; err != nil {
+		return nil, err
+	}
+	out := make([]*domain.AuditLog, 0, len(models))
+	for i := range models {
+		out = append(out, &domain.AuditLog{
+			ID:        models[i].ID,
+			SessionID: models[i].SessionID,
+			ClusterID: models[i].ClusterID,
+			Actor:     models[i].Actor,
+			Action:    models[i].Action,
+			RiskLevel: domain.RiskLevel(models[i].RiskLevel),
+			Detail:    models[i].Detail,
+			Status:    models[i].Status,
+			CreatedAt: models[i].CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+// Adapter wrappers satisfying domain repository interfaces cleanly.
+
+type ClusterRepo struct{ *Store }
+func (r ClusterRepo) Create(ctx context.Context, c *domain.Cluster) error { return r.CreateCluster(ctx, c) }
+func (r ClusterRepo) GetByID(ctx context.Context, id string) (*domain.Cluster, error) { return r.GetClusterByID(ctx, id) }
+func (r ClusterRepo) List(ctx context.Context) ([]*domain.Cluster, error) { return r.ListClusters(ctx) }
+func (r ClusterRepo) Delete(ctx context.Context, id string) error { return r.DeleteCluster(ctx, id) }
+
+type SessionRepo struct{ *Store }
+func (r SessionRepo) Create(ctx context.Context, s *domain.Session) error { return r.CreateSession(ctx, s) }
+func (r SessionRepo) GetByID(ctx context.Context, id string) (*domain.Session, error) { return r.GetSessionByID(ctx, id) }
+func (r SessionRepo) List(ctx context.Context) ([]*domain.Session, error) { return r.ListSessions(ctx) }
+func (r SessionRepo) Update(ctx context.Context, s *domain.Session) error { return r.UpdateSession(ctx, s) }
+func (r SessionRepo) Delete(ctx context.Context, id string) error { return r.DeleteSession(ctx, id) }
+
+type MessageRepo struct{ *Store }
+func (r MessageRepo) Create(ctx context.Context, m *domain.Message) error { return r.CreateMessage(ctx, m) }
+func (r MessageRepo) ListBySession(ctx context.Context, sessionID string) ([]*domain.Message, error) { return r.ListMessagesBySession(ctx, sessionID) }
+
+type ApprovalRepo struct{ *Store }
+func (r ApprovalRepo) Create(ctx context.Context, a *domain.ApprovalRequest) error { return r.CreateApproval(ctx, a) }
+func (r ApprovalRepo) GetByID(ctx context.Context, id string) (*domain.ApprovalRequest, error) { return r.GetApprovalByID(ctx, id) }
+func (r ApprovalRepo) ListBySession(ctx context.Context, sessionID string) ([]*domain.ApprovalRequest, error) { return r.ListApprovalsBySession(ctx, sessionID) }
+func (r ApprovalRepo) ListPending(ctx context.Context) ([]*domain.ApprovalRequest, error) { return r.ListPendingApprovals(ctx) }
+func (r ApprovalRepo) ClaimPending(ctx context.Context, id string, nextStatus domain.ApprovalStatus, comment string) (bool, error) {
+	return r.ClaimPendingApproval(ctx, id, nextStatus, comment)
+}
+func (r ApprovalRepo) Update(ctx context.Context, a *domain.ApprovalRequest) error { return r.UpdateApproval(ctx, a) }
+
+type AuditRepo struct{ *Store }
+func (r AuditRepo) Create(ctx context.Context, l *domain.AuditLog) error { return r.CreateAuditLog(ctx, l) }
+func (r AuditRepo) ListRecent(ctx context.Context, limit int) ([]*domain.AuditLog, error) { return r.ListRecentAuditLogs(ctx, limit) }

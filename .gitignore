@@ -1,0 +1,26 @@
+# Binaries & Build
+/bin/
+/dist/
+*.exe
+*.out
+
+# Local Data & Workspace
+/data/
+/workspace/
+*.db
+*.db-wal
+*.db-shm
+
+# Env & Secrets
+.env
+.env.local
+*.kubeconfig
+
+# Frontend
+web/node_modules/
+web/dist/
+
+# IDE
+.vscode/
+.idea/
+.DS_Store

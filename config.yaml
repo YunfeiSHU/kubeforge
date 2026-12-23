@@ -1,0 +1,44 @@
+server:
+  host: "127.0.0.1"
+  port: 8080
+  env: "development"
+  cors_allowed_origins:
+    - "http://localhost:5173"
+    - "http://127.0.0.1:5173"
+    - "http://localhost:8080"
+    - "http://127.0.0.1:8080"
+
+database:
+  driver: "sqlite" # sqlite | postgres
+  dsn: "data/kubeforge.db"
+
+llm:
+  base_url: "https://api.openai.com/v1"
+  api_key: ""
+  model: "gpt-4o"
+  temperature: 0.2
+  timeout_seconds: 120
+
+rag:
+  base_url: "" # Optional dedicated RAG provider (e.g. https://api.siliconflow.cn/v1); falls back to llm.base_url
+  api_key: ""
+  embedding_model: "" # e.g. Qwen/Qwen3-Embedding-4B
+  rerank_model: ""    # e.g. Qwen/Qwen3-Reranker-4B
+  timeout_seconds: 30
+
+agent:
+  max_iterations: 15
+
+security:
+  encryption_key: "dev-only-change-me-in-production-32b"
+  allow_prod_write: false
+  api_token: "" # Leave empty for zero-config local dev; required when server.env=production
+
+workspace:
+  dir: "./workspace"
+
+sandbox:
+  driver: "local" # local | docker
+  docker_image: "golang:1.26-alpine"
+  timeout_seconds: 45
+  allow_network: false
