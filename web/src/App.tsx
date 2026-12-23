@@ -1,29 +1,38 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   Bot,
   Boxes,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   MessageSquarePlus,
   Plus,
+  RefreshCw,
   Send,
   Server,
+  ShieldAlert,
+  Sparkles,
   Square,
   Trash2,
   Wrench,
-  CheckCircle2,
-  Sparkles,
-  Wifi,
 } from 'lucide-react';
 import { api } from './api';
 import { ClusterModal } from './components/ClusterModal';
 import { MarkdownView } from './components/MarkdownView';
+import { TraceWaterfall } from './components/TraceWaterfall';
 import { WorkbenchPane } from './components/WorkbenchPane';
 import type {
+  AgentRun,
   ApprovalRequest,
   AuditLog,
   ChatMessage,
   Cluster,
   HealthInfo,
   RiskLevel,
+  RunEvent,
+  RunTrace,
   Session,
   SessionMode,
 } from './types';
@@ -37,115 +46,839 @@ interface LiveToolTrace {
   done: boolean;
 }
 
-const STARTER_PROMPTS = [
-  '帮我开发一个 RedisCluster Operator（CRD + 带 Finalizer 的 Reconciler + Validating Webhook + 单元测试），并在沙箱跑通 go vet 和 go test',
-  '帮我生成一个生产级 Redis Deployment、Service 和 PDB（含探针与非 Root 安全上下文），并提交 L2 审批',
-  '检查当前接入集群的命名空间、StorageClass 以及最近告警事件',
+const INCIDENT_PROMPTS = [
+  'checkout Deployment 的 Pod 持续 CrashLoopBackOff，请排查 previous 容器日志并给出最小修复方案',
+  'payment Service 的 Endpoints 为空，调用方 connection refused，请定位 Selector 或探针问题',
+  'redis StatefulSet 容器被 OOMKilled (ExitCode 137)，检查 memory limits 并评估安全修复',
 ];
+
+function parsePayload(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
+  } catch {
+    // ignore malformed payload
+  }
+  return {};
+}
+
+function sval(obj: Record<string, unknown>, key: string): string {
+  const value = obj[key];
+  return typeof value === 'string' ? value : '';
+}
+
+function nval(obj: Record<string, unknown>, key: string): number | undefined {
+  const value = obj[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function bval(obj: Record<string, unknown>, key: string): boolean {
+  return obj[key] === true;
+}
+
+function mergeRuns(prev: AgentRun[], incoming: AgentRun): AgentRun[] {
+  const next = [incoming, ...prev.filter((run) => run.id !== incoming.id)];
+  next.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  return next;
+}
+
+function mergeApprovals(base: ApprovalRequest[], incoming: ApprovalRequest[]): ApprovalRequest[] {
+  const map = new Map<string, ApprovalRequest>();
+  for (const item of base) map.set(item.id, item);
+  for (const item of incoming) map.set(item.id, item);
+  return Array.from(map.values()).sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+  );
+}
+
+function runStatusTone(status: string): string {
+  switch (status) {
+    case 'queued':
+      return 'border-slate-600 bg-slate-800/80 text-slate-300';
+    case 'running':
+      return 'border-sky-500/40 bg-sky-500/15 text-sky-200';
+    case 'waiting_approval':
+      return 'border-amber-500/50 bg-amber-500/15 text-amber-200';
+    case 'resuming':
+    case 'verifying':
+      return 'border-violet-500/40 bg-violet-500/15 text-violet-200';
+    case 'succeeded':
+      return 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200';
+    case 'failed':
+      return 'border-rose-500/40 bg-rose-500/15 text-rose-200';
+    case 'expired':
+    case 'aborted':
+      return 'border-slate-600 bg-slate-800/80 text-slate-400';
+    default:
+      return 'border-slate-600 bg-slate-800/80 text-slate-300';
+  }
+}
+
+function RunStatusBadge({ status }: { status: string }) {
+  const live = status === 'running' || status === 'resuming' || status === 'verifying';
+  return (
+    <span
+      data-testid="run-status-badge"
+      className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] ${runStatusTone(status)}`}
+    >
+      {live && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />}
+      {status}
+    </span>
+  );
+}
+
+function RunEventCard({ event }: { event: RunEvent }) {
+  const payload = parsePayload(event.payload_json);
+  const type = event.event_type;
+  const accent = new Date(event.created_at).toLocaleTimeString();
+  const seq = event.seq > 0 ? `#${event.seq}` : '';
+  const meta = (
+    <span className="ml-auto shrink-0 font-mono text-[10px] text-slate-500">
+      {seq} {accent}
+    </span>
+  );
+
+  if (type === 'status') {
+    const status = sval(payload, 'status') || 'running';
+    const approvalId = sval(payload, 'approval_id');
+    const circuitBreaker = sval(payload, 'circuit_breaker');
+    const stepCount = nval(payload, 'step_count');
+    return (
+      <div
+        data-testid="run-event"
+        data-event-type="status"
+        className="flex items-center gap-2 rounded-lg border border-slate-800/70 bg-slate-900/35 px-3 py-1.5 text-[11px]"
+      >
+        <RunStatusBadge status={status} />
+        <span className="text-slate-400">
+          Run 状态更新
+          {approvalId ? ` · 审批单 ${approvalId.slice(0, 8)}` : ''}
+          {stepCount !== undefined ? ` · step ${stepCount}` : ''}
+        </span>
+        {circuitBreaker && (
+          <span className="rounded border border-amber-700/50 bg-amber-950/30 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">
+            {circuitBreaker}
+          </span>
+        )}
+        {meta}
+      </div>
+    );
+  }
+
+  if (type === 'preflight') {
+    const summary = sval(payload, 'summary');
+    const gitops = sval(payload, 'gitops_managed');
+    const delivery = sval(payload, 'delivery_mode');
+    const runbookCount = nval(payload, 'runbook_count') ?? 0;
+    const frozenToolCount = nval(payload, 'frozen_tool_count') ?? 0;
+    return (
+      <div
+        data-testid="run-event"
+        data-event-type="preflight"
+        className="rounded-lg border border-sky-900/50 bg-sky-950/15 p-3 text-xs"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <Activity className="h-3.5 w-3.5 text-sky-400" />
+          <span className="font-semibold text-sky-200">Preflight 确定性预检</span>
+          <span className="rounded border border-sky-800/60 bg-sky-950/50 px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
+            {runbookCount} runbooks
+          </span>
+          <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+            {frozenToolCount} frozen tools
+          </span>
+          {delivery && (
+            <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+              {delivery}
+            </span>
+          )}
+          {gitops && (
+            <span className="rounded border border-violet-700/60 bg-violet-950/40 px-1.5 py-0.5 font-mono text-[10px] text-violet-200">
+              {gitops}
+            </span>
+          )}
+          {meta}
+        </div>
+        {summary && (
+          <details className="mt-2">
+            <summary className="cursor-pointer text-[11px] text-slate-400 hover:text-slate-200">
+              查看预检证据与 GitOps 状态
+            </summary>
+            <pre className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap rounded bg-slate-950 p-2 font-mono text-[10px] leading-relaxed text-slate-400">
+              {summary}
+            </pre>
+          </details>
+        )}
+      </div>
+    );
+  }
+
+  if (type === 'tool_start') {
+    const toolName = sval(payload, 'tool_name') || 'tool';
+    const args = sval(payload, 'arguments');
+    return (
+      <div
+        data-testid="run-event"
+        data-event-type="tool_start"
+        className="rounded-lg border border-slate-800 bg-slate-900/45 p-2.5 text-xs"
+      >
+        <div className="flex items-center gap-2">
+          <Wrench className="h-3.5 w-3.5 text-sky-400" />
+          <span className="font-mono font-semibold text-slate-200">{toolName}</span>
+          <span className="text-[10px] text-slate-500">executing...</span>
+          {meta}
+        </div>
+        {args && (
+          <pre className="mt-1.5 max-h-28 overflow-auto rounded bg-slate-950 p-2 font-mono text-[10px] text-slate-400">
+            {args}
+          </pre>
+        )}
+      </div>
+    );
+  }
+
+  if (type === 'tool_result') {
+    const toolName = sval(payload, 'tool_name') || 'tool';
+    const result = sval(payload, 'result');
+    const flags = [
+      bval(payload, 'dedup_blocked') ? 'dedup_blocked' : '',
+      bval(payload, 'policy_rejected') ? 'policy_rejected' : '',
+      bval(payload, 'approval_rejected') ? 'approval_rejected' : '',
+      bval(payload, 'timed_out') ? 'timed_out' : '',
+    ].filter(Boolean);
+    return (
+      <div
+        data-testid="run-event"
+        data-event-type="tool_result"
+        className="rounded-lg border border-slate-800 bg-slate-900/40 p-2.5 text-xs"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+          <span className="font-mono font-semibold text-slate-200">{toolName}</span>
+          <span className="text-[10px] text-slate-500">result</span>
+          {flags.map((flag) => (
+            <span
+              key={flag}
+              className="rounded border border-amber-700/50 bg-amber-950/30 px-1.5 py-0.5 font-mono text-[10px] text-amber-200"
+            >
+              {flag}
+            </span>
+          ))}
+          {meta}
+        </div>
+        {(result || Object.keys(payload).length > 0) && (
+          <pre className="mt-1.5 max-h-56 overflow-auto whitespace-pre-wrap rounded bg-slate-950 p-2 font-mono text-[10px] leading-relaxed text-slate-400">
+            {result || JSON.stringify(payload, null, 2)}
+          </pre>
+        )}
+      </div>
+    );
+  }
+
+  if (type === 'approval_pending') {
+    const approvalId = sval(payload, 'approval_id');
+    const summary = sval(payload, 'summary');
+    const channel = sval(payload, 'delivery_channel');
+    const targetRV = sval(payload, 'target_rv');
+    return (
+      <div
+        data-testid="run-event"
+        data-event-type="approval_pending"
+        className="rounded-lg border border-amber-700/60 bg-amber-950/25 p-3 text-xs"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <ShieldAlert className="h-3.5 w-3.5 text-amber-300" />
+          <span className="font-semibold text-amber-200">等待人工审批（L2 变更门禁）</span>
+          <span className="rounded border border-amber-700/50 bg-amber-950/40 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">
+            {channel === 'gitops_pr' ? 'GitOps PR' : channel === 'direct_apply' ? 'Direct Apply' : channel || '—'}
+          </span>
+          {meta}
+        </div>
+        {summary && <p className="mt-1.5 text-amber-50/90">{summary}</p>}
+        <div className="mt-2 flex flex-wrap gap-2 font-mono text-[10px] text-slate-400">
+          {approvalId && <span>approval_id: {approvalId}</span>}
+          {targetRV && <span>target_rv: {targetRV}</span>}
+        </div>
+      </div>
+    );
+  }
+
+  if (type === 'resumed') {
+    const approvalId = sval(payload, 'approval_id');
+    const drift = bval(payload, 'drift');
+    const executed = bval(payload, 'executed');
+    return (
+      <div
+        data-testid="run-event"
+        data-event-type="resumed"
+        className={`rounded-lg border p-2.5 text-xs ${
+          drift ? 'border-amber-700/60 bg-amber-950/25' : 'border-sky-900/50 bg-sky-950/15'
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <Activity className="h-3.5 w-3.5 text-sky-300" />
+          <span className="font-semibold text-slate-200">审批恢复（Eino Resume）</span>
+          {drift && (
+            <span className="rounded border border-amber-700/60 bg-amber-950/40 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">
+              resourceVersion 漂移
+            </span>
+          )}
+          {executed && (
+            <span className="rounded border border-emerald-700/60 bg-emerald-950/30 px-1.5 py-0.5 font-mono text-[10px] text-emerald-200">
+              executed
+            </span>
+          )}
+          {meta}
+        </div>
+        <div className="mt-1 flex flex-wrap gap-2 font-mono text-[10px] text-slate-400">
+          {approvalId && <span>approval_id: {approvalId}</span>}
+          {drift && sval(payload, 'expected_rv') && (
+            <span>
+              expected_rv: {sval(payload, 'expected_rv')} · current_rv: {sval(payload, 'current_rv')}
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (type === 'verify_progress') {
+    const passed = bval(payload, 'passed');
+    const summary = sval(payload, 'summary');
+    return (
+      <div
+        data-testid="run-event"
+        data-event-type="verify_progress"
+        className={`rounded-lg border p-2.5 text-xs ${
+          passed ? 'border-emerald-800/60 bg-emerald-950/20' : 'border-amber-800/60 bg-amber-950/20'
+        }`}
+      >
+        <div className="flex items-center gap-2">
+          {passed ? (
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+          ) : (
+            <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
+          )}
+          <span className="font-semibold text-slate-100">
+            PostFixVerifier 稳态复核 · {passed ? 'passed' : 'needs attention'}
+          </span>
+          {meta}
+        </div>
+        {summary && <p className="mt-1 whitespace-pre-wrap text-[11px] text-slate-300">{summary}</p>}
+      </div>
+    );
+  }
+
+  if (type === 'done') {
+    const finalReport = sval(payload, 'final_report');
+    const executionResult = sval(payload, 'execution_result');
+    const status = sval(payload, 'status') || 'succeeded';
+    const prUrl = sval(payload, 'pr_url');
+    const inputTokens = nval(payload, 'input_tokens') ?? 0;
+    const outputTokens = nval(payload, 'output_tokens') ?? 0;
+    return (
+      <div
+        data-testid="run-event"
+        data-event-type="done"
+        className="rounded-xl border border-emerald-800/60 bg-emerald-950/15 p-3 text-xs"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+          <span className="font-semibold text-emerald-200">排障任务完成</span>
+          <RunStatusBadge status={status} />
+          <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+            tokens {inputTokens}↑ {outputTokens}↓
+          </span>
+          {meta}
+        </div>
+        {prUrl && (
+          <a
+            href={prUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="mt-2 block truncate rounded border border-violet-700/50 bg-violet-950/30 px-2 py-1 font-mono text-[11px] text-violet-200 hover:underline"
+          >
+            PR: {prUrl}
+          </a>
+        )}
+        {finalReport ? (
+          <div className="mt-2.5" data-testid="run-final-report">
+            <MarkdownView content={finalReport} />
+          </div>
+        ) : executionResult ? (
+          <pre className="mt-2 whitespace-pre-wrap rounded bg-slate-950 p-2 font-mono text-[10px] text-slate-300">
+            {executionResult}
+          </pre>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (type === 'token') {
+    const content = sval(payload, 'content') || sval(payload, 'delta');
+    return (
+      <div
+        data-testid="run-event"
+        data-event-type="token"
+        className="rounded-lg border border-slate-800 bg-slate-900/40 p-2.5 text-xs"
+      >
+        <div className="flex items-center gap-2">
+          <Bot className="h-3.5 w-3.5 text-sky-400" />
+          <span className="text-slate-400">推理增量</span>
+          {meta}
+        </div>
+        {content && <p className="mt-1 whitespace-pre-wrap text-slate-200">{content}</p>}
+      </div>
+    );
+  }
+
+  if (type === 'error') {
+    const errorText = sval(payload, 'error') || sval(payload, 'reason') || 'incident run error';
+    const status = sval(payload, 'status');
+    return (
+      <div
+        data-testid="run-event"
+        data-event-type="error"
+        className="rounded-lg border border-rose-800/70 bg-rose-950/30 p-3 text-xs"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <AlertTriangle className="h-4 w-4 text-rose-400" />
+          <span className="font-semibold text-rose-200">Run 异常</span>
+          {status && <RunStatusBadge status={status} />}
+          {meta}
+        </div>
+        <p className="mt-1.5 whitespace-pre-wrap font-mono text-[11px] text-rose-100/90">{errorText}</p>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid="run-event"
+      data-event-type={type}
+      className="rounded-lg border border-slate-800 bg-slate-900/40 p-2.5 text-xs"
+    >
+      <div className="flex items-center gap-2">
+        <span className="font-mono font-semibold text-slate-200">{type}</span>
+        {meta}
+      </div>
+      <pre className="mt-1.5 max-h-40 overflow-auto rounded bg-slate-950 p-2 font-mono text-[10px] text-slate-400">
+        {JSON.stringify(payload, null, 2)}
+      </pre>
+    </div>
+  );
+}
 
 export default function App() {
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [clusters, setClusters] = useState<Cluster[]>([]);
   const [clusterStatus, setClusterStatus] = useState<Record<string, string>>({});
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [activeSessionId, setActiveSessionId] = useState<string>('');
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [runs, setRuns] = useState<AgentRun[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
-  const [activeYAML, setActiveYAML] = useState<string>(
-    '# 生成或选中 K8s Manifest 后，将在此实时展示并支持静态安全校验\n'
-  );
 
-  // Composer & Streaming State
+  const [activeKind, setActiveKind] = useState<'run' | 'session' | ''>('');
+  const [activeRunId, setActiveRunId] = useState('');
+  const [activeSessionId, setActiveSessionId] = useState('');
+  const [selectedClusterId, setSelectedClusterId] = useState('');
+  const [selectedMode, setSelectedMode] = useState<SessionMode>('auto');
+
+  // Incident Run state
+  const [runPrompt, setRunPrompt] = useState('');
+  const [runNamespace, setRunNamespace] = useState('');
+  const [runTargetKind, setRunTargetKind] = useState('');
+  const [runTargetName, setRunTargetName] = useState('');
+  const [runEvents, setRunEvents] = useState<RunEvent[]>([]);
+  const [runTrace, setRunTrace] = useState<RunTrace | null>(null);
+  const [runTraceLoading, setRunTraceLoading] = useState(false);
+  const [runTraceError, setRunTraceError] = useState('');
+  const [runStreaming, setRunStreaming] = useState(false);
+  const [startingRun, setStartingRun] = useState(false);
+  const [runNotice, setRunNotice] = useState('');
+  const [runError, setRunError] = useState('');
+  const [traceExpanded, setTraceExpanded] = useState(true);
+
+  // Legacy Session chat state
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [statusText, setStatusText] = useState('');
   const [streamContent, setStreamContent] = useState('');
   const [liveTools, setLiveTools] = useState<LiveToolTrace[]>([]);
-  const [activeAgentRole, setActiveAgentRole] = useState('');
-  const [workspaceRefresh, setWorkspaceRefresh] = useState(0);
+
   const [clusterModalOpen, setClusterModalOpen] = useState(false);
-  const [selectedClusterId, setSelectedClusterId] = useState('');
-  const [selectedMode, setSelectedMode] = useState<SessionMode>('auto');
 
-  const abortRef = useRef<AbortController | null>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
+  const runAbortRef = useRef<AbortController | null>(null);
+  const activeRunIdRef = useRef('');
+  const activeSessionIdRef = useRef('');
+  const activeKindRef = useRef<'run' | 'session' | ''>('');
+  const runLastSeqRef = useRef(0);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const timelineEndRef = useRef<HTMLDivElement | null>(null);
 
-  const loadInitial = async () => {
+  const activeRun = useMemo(
+    () => runs.find((run) => run.id === activeRunId) ?? null,
+    [runs, activeRunId]
+  );
+  const activeSession = useMemo(
+    () => sessions.find((session) => session.id === activeSessionId) ?? null,
+    [sessions, activeSessionId]
+  );
+  const selectedCluster = useMemo(
+    () => clusters.find((cluster) => cluster.id === selectedClusterId) ?? null,
+    [clusters, selectedClusterId]
+  );
+
+  const appendRunEvent = (event: RunEvent) => {
+    if (event.seq > 0) {
+      runLastSeqRef.current = Math.max(runLastSeqRef.current, event.seq);
+    }
+    setRunEvents((prev) => {
+      if (event.seq > 0) {
+        const existing = prev.findIndex((item) => item.seq === event.seq);
+        if (existing >= 0) {
+          const next = [...prev];
+          next[existing] = event;
+          return next;
+        }
+        return [...prev, event].sort((a, b) => a.seq - b.seq);
+      }
+      return [...prev, event];
+    });
+  };
+
+  const loadRunTrace = async (runId: string) => {
+    setRunTraceLoading(true);
+    setRunTraceError('');
     try {
-      const [h, cs, ss, logs] = await Promise.all([
-        api.health(),
-        api.listClusters(),
-        api.listSessions(),
-        api.listAuditLogs(40),
-      ]);
-      setHealth(h);
-      setClusters(cs);
-      setSessions(ss);
-      setAuditLogs(logs);
-      if (ss.length > 0 && !activeSessionId) {
-        await selectSession(ss[0].id);
+      const trace = await api.getRunTrace(runId);
+      if (activeRunIdRef.current === runId) {
+        setRunTrace(trace);
+      }
+    } catch (err) {
+      if (activeRunIdRef.current === runId) {
+        setRunTraceError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (activeRunIdRef.current === runId) {
+        setRunTraceLoading(false);
+      }
+    }
+  };
+
+  const loadApprovalsForSession = async (sessionId: string) => {
+    try {
+      const detail = await api.getSession(sessionId);
+      if (activeSessionIdRef.current === sessionId && activeKindRef.current === 'session') {
+        setApprovals(detail.approvals ?? []);
       }
     } catch {
-      // backend might still be starting
+      // keep current approvals on transient load error
+    }
+  };
+
+  const loadApprovalsForRun = async (run: AgentRun) => {
+    let incoming: ApprovalRequest[] = [];
+    try {
+      const pending = await api.listPendingApprovals();
+      incoming = pending.filter(
+        (approval) =>
+          (approval.run_id && approval.run_id === run.id) ||
+          (run.session_id && approval.session_id === run.session_id)
+      );
+    } catch {
+      // pending endpoint unavailable; fall back to session detail
+    }
+    if (run.session_id) {
+      try {
+        const detail = await api.getSession(run.session_id);
+        const sessionApprovals = (detail.approvals ?? []).filter(
+          (approval) =>
+            !approval.run_id ||
+            approval.run_id === run.id ||
+            approval.session_id === run.session_id
+        );
+        incoming = mergeApprovals(incoming, sessionApprovals);
+      } catch {
+        // ignore missing session
+      }
+    }
+    if (activeRunIdRef.current === run.id && activeKindRef.current === 'run') {
+      setApprovals((prev) => {
+        const relevant = prev.filter(
+          (approval) =>
+            (approval.run_id && approval.run_id === run.id) ||
+            (run.session_id && approval.session_id === run.session_id)
+        );
+        return mergeApprovals(relevant, incoming);
+      });
+    }
+  };
+
+  const refreshRunState = async (runId: string) => {
+    try {
+      const run = await api.getRun(runId);
+      if (activeRunIdRef.current !== runId) return;
+      setRuns((prev) => mergeRuns(prev, run));
+      await loadApprovalsForRun(run);
+      await loadRunTrace(runId);
+    } catch (err) {
+      if (activeRunIdRef.current === runId) {
+        setRunError(err instanceof Error ? err.message : String(err));
+      }
+    }
+  };
+
+  const subscribeToRun = async (runId: string, afterSeq: number) => {
+    runAbortRef.current?.abort();
+    const controller = new AbortController();
+    runAbortRef.current = controller;
+    setRunStreaming(true);
+    setRunError('');
+    try {
+      await api.streamRunEvents(
+        runId,
+        (event) => {
+          if (activeRunIdRef.current !== runId) return;
+          appendRunEvent(event);
+          const payload = parsePayload(event.payload_json);
+          if (
+            event.event_type === 'approval_pending' ||
+            event.event_type === 'done' ||
+            event.event_type === 'error' ||
+            (event.event_type === 'status' && sval(payload, 'status') === 'waiting_approval')
+          ) {
+            void refreshRunState(runId);
+          }
+        },
+        { afterSeq, signal: controller.signal }
+      );
+    } catch (err) {
+      if ((err as Error).name !== 'AbortError' && activeRunIdRef.current === runId) {
+        setRunError(`事件流连接失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    } finally {
+      if (activeRunIdRef.current === runId && runAbortRef.current === controller) {
+        setRunStreaming(false);
+        void refreshRunState(runId);
+      }
+    }
+  };
+
+  const selectRun = async (id: string) => {
+    chatAbortRef.current?.abort();
+    runAbortRef.current?.abort();
+    activeRunIdRef.current = id;
+    activeSessionIdRef.current = '';
+    activeKindRef.current = 'run';
+    runLastSeqRef.current = 0;
+    setActiveKind('run');
+    setActiveRunId(id);
+    setActiveSessionId('');
+    setRunEvents([]);
+    setRunTrace(null);
+    setRunTraceLoading(true);
+    setRunTraceError('');
+    setRunError('');
+    setRunStreaming(false);
+    setMessages([]);
+    setStreamContent('');
+    setLiveTools([]);
+    setStatusText('');
+    setStreaming(false);
+    try {
+      const run = await api.getRun(id);
+      if (activeRunIdRef.current !== id) return;
+      setRuns((prev) => mergeRuns(prev, run));
+      setSelectedClusterId(run.cluster_id || '');
+      await loadApprovalsForRun(run);
+      void loadRunTrace(id);
+      void subscribeToRun(id, 0);
+    } catch (err) {
+      if (activeRunIdRef.current === id) {
+        setRunError(err instanceof Error ? err.message : String(err));
+        setRunTraceLoading(false);
+      }
+    }
+  };
+
+  const selectSession = async (id: string) => {
+    runAbortRef.current?.abort();
+    chatAbortRef.current?.abort();
+    activeRunIdRef.current = '';
+    activeSessionIdRef.current = id;
+    activeKindRef.current = 'session';
+    setActiveKind('session');
+    setActiveSessionId(id);
+    setActiveRunId('');
+    setRunStreaming(false);
+    setRunEvents([]);
+    setRunTrace(null);
+    setRunTraceError('');
+    setRunError('');
+    setStreamContent('');
+    setLiveTools([]);
+    setStatusText('');
+    try {
+      const detail = await api.getSession(id);
+      if (activeSessionIdRef.current !== id) return;
+      setMessages(detail.messages ?? []);
+      setApprovals(detail.approvals ?? []);
+      setSelectedClusterId(detail.session.cluster_id ?? '');
+      setSelectedMode(detail.session.mode ?? 'auto');
+    } catch (err) {
+      if (activeSessionIdRef.current === id) {
+        setRunError(err instanceof Error ? err.message : String(err));
+      }
+    }
+  };
+
+  const refreshAll = async () => {
+    try {
+      const [listSessions, listRuns, logs] = await Promise.all([
+        api.listSessions(),
+        api.listRuns(),
+        api.listAuditLogs(40),
+      ]);
+      setSessions(listSessions);
+      setRuns(listRuns);
+      setAuditLogs(logs);
+      if (activeKindRef.current === 'run' && activeRunIdRef.current) {
+        await refreshRunState(activeRunIdRef.current);
+      } else if (activeKindRef.current === 'session' && activeSessionIdRef.current) {
+        await loadApprovalsForSession(activeSessionIdRef.current);
+      }
+    } catch {
+      // keep previous state if refresh fails
     }
   };
 
   useEffect(() => {
+    const loadInitial = async () => {
+      try {
+        const [h, clusterList, sessionList, runList, logs, pending] = await Promise.all([
+          api.health(),
+          api.listClusters(),
+          api.listSessions(),
+          api.listRuns(),
+          api.listAuditLogs(40),
+          api.listPendingApprovals(),
+        ]);
+        setHealth(h);
+        setClusters(clusterList);
+        setSessions(sessionList);
+        setRuns(runList);
+        setAuditLogs(logs);
+        if (runList.length > 0) {
+          await selectRun(runList[0].id);
+        } else if (sessionList.length > 0) {
+          await selectSession(sessionList[0].id);
+        } else {
+          setApprovals(pending);
+        }
+      } catch {
+        // backend may still be starting
+      }
+    };
     void loadInitial();
+    return () => {
+      chatAbortRef.current?.abort();
+      runAbortRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, streamContent, liveTools]);
 
-  const selectSession = async (id: string) => {
-    setActiveSessionId(id);
-    const detail = await api.getSession(id);
-    setSelectedMode(detail.session.mode ?? 'auto');
-    setSelectedClusterId(detail.session.cluster_id ?? '');
-    setMessages(detail.messages ?? []);
-    setApprovals(detail.approvals ?? []);
-    const lastArtifact = [...(detail.messages ?? [])].reverse().find((m) => m.artifact_yaml)?.artifact_yaml;
-    if (lastArtifact) {
-      setActiveYAML(lastArtifact);
-    } else if (detail.approvals && detail.approvals.length > 0) {
-      setActiveYAML(detail.approvals[0].manifest_yaml);
+  useEffect(() => {
+    timelineEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [runEvents]);
+
+  const handleStartRun = async (promptOverride?: string) => {
+    const prompt = (promptOverride ?? runPrompt).trim();
+    if (!prompt || startingRun) return;
+    setStartingRun(true);
+    setRunError('');
+    setRunNotice('');
+    try {
+      let sessionId = activeKindRef.current === 'session' ? activeSessionIdRef.current : '';
+      if (!sessionId) {
+        const created = await api.createSession({
+          title: prompt.slice(0, 48),
+          cluster_id: selectedClusterId,
+          mode: 'debug',
+        });
+        setSessions((prev) => [created, ...prev]);
+        sessionId = created.id;
+      }
+      const response = await api.startIncidentRun({
+        session_id: sessionId,
+        cluster_id: selectedClusterId,
+        namespace: runNamespace.trim(),
+        target_kind: runTargetKind.trim(),
+        target_name: runTargetName.trim(),
+        user_prompt: prompt,
+      });
+      setRuns((prev) => mergeRuns(prev, response.run));
+      setRunPrompt('');
+      setRunNotice(
+        response.deduplicated
+          ? `命中去重：已复用活跃 Run ${response.run_id}`
+          : `已创建排障 Run ${response.run_id}`
+      );
+      void api
+        .listSessions()
+        .then(setSessions)
+        .catch(() => {});
+      await selectRun(response.run_id);
+    } catch (err) {
+      setRunError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setStartingRun(false);
     }
   };
 
   const handleCreateSession = async () => {
-    const sess = await api.createSession({
-      title: 'New K8s Dev Session',
-      cluster_id: selectedClusterId,
-      mode: selectedMode,
-    });
-    setSessions((prev) => [sess, ...prev]);
-    await selectSession(sess.id);
-    return sess;
+    try {
+      const sess = await api.createSession({
+        title: '新排障会话',
+        cluster_id: selectedClusterId,
+        mode: 'auto',
+      });
+      setSessions((prev) => [sess, ...prev]);
+      await selectSession(sess.id);
+    } catch (err) {
+      setRunError(err instanceof Error ? err.message : String(err));
+    }
   };
 
-  const handleModeChange = async (mode: SessionMode) => {
-    setSelectedMode(mode);
-    if (!activeSessionId) return;
-    const updated = await api.updateSession(activeSessionId, { mode });
-    setSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+  const handleDeleteSession = async (id: string) => {
+    try {
+      await api.deleteSession(id);
+      setSessions((prev) => prev.filter((session) => session.id !== id));
+      if (activeSessionIdRef.current === id) {
+        activeSessionIdRef.current = '';
+        activeKindRef.current = '';
+        setActiveKind('');
+        setActiveSessionId('');
+        setMessages([]);
+        setApprovals([]);
+      }
+    } catch (err) {
+      setRunError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleClusterChange = async (clusterId: string) => {
     setSelectedClusterId(clusterId);
-    if (!activeSessionId) return;
-    const updated = await api.updateSession(activeSessionId, { cluster_id: clusterId });
-    setSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
-  };
-
-  const handleDeleteSession = async (id: string) => {
-    await api.deleteSession(id);
-    setSessions((prev) => prev.filter((s) => s.id !== id));
-    if (activeSessionId === id) {
-      setActiveSessionId('');
-      setMessages([]);
-      setApprovals([]);
+    if (activeKindRef.current !== 'session' || !activeSessionIdRef.current) return;
+    try {
+      const updated = await api.updateSession(activeSessionIdRef.current, { cluster_id: clusterId });
+      setSessions((prev) => prev.map((session) => (session.id === updated.id ? updated : session)));
+    } catch {
+      // ignore cluster binding update failures
     }
   };
 
@@ -167,21 +900,15 @@ export default function App() {
 
   const handleSend = async (promptOverride?: string) => {
     const text = (promptOverride ?? input).trim();
-    if (!text || streaming) return;
-
-    let targetSessionId = activeSessionId;
-    if (!targetSessionId) {
-      const created = await handleCreateSession();
-      targetSessionId = created.id;
-    }
+    if (!text || streaming || activeKindRef.current !== 'session' || !activeSessionIdRef.current) return;
+    const targetSessionId = activeSessionIdRef.current;
 
     setInput('');
     setStreaming(true);
-    setStatusText('Initializing ReAct loop...');
+    setStatusText('Initializing diagnosis turn...');
     setStreamContent('');
     setLiveTools([]);
 
-    // Optimistic user bubble
     setMessages((prev) => [
       ...prev,
       {
@@ -194,16 +921,13 @@ export default function App() {
     ]);
 
     const controller = new AbortController();
-    abortRef.current = controller;
+    chatAbortRef.current = controller;
 
     try {
       await api.streamChat(
         targetSessionId,
         text,
         (ev) => {
-          if (ev.agent_role) {
-            setActiveAgentRole(ev.agent_role);
-          }
           switch (ev.type) {
             case 'status':
               setStatusText(ev.content ?? '');
@@ -235,16 +959,10 @@ export default function App() {
                 return next;
               });
               break;
-            case 'artifact':
-              if (ev.content) setActiveYAML(ev.content);
-              break;
             case 'approval':
               if (ev.approval) {
-                setApprovals((prev) => [ev.approval!, ...prev]);
+                setApprovals((prev) => mergeApprovals(prev, [ev.approval as ApprovalRequest]));
               }
-              break;
-            case 'workspace_changed':
-              setWorkspaceRefresh((n) => n + 1);
               break;
             case 'error':
               setStatusText(`Error: ${ev.content}`);
@@ -253,9 +971,13 @@ export default function App() {
         },
         controller.signal
       );
-      await selectSession(targetSessionId);
-      const [ss, logs] = await Promise.all([api.listSessions(), api.listAuditLogs(40)]);
-      setSessions(ss);
+      if (activeSessionIdRef.current === targetSessionId) {
+        const detail = await api.getSession(targetSessionId);
+        setMessages(detail.messages ?? []);
+        setApprovals(detail.approvals ?? []);
+      }
+      const [listSessions, logs] = await Promise.all([api.listSessions(), api.listAuditLogs(40)]);
+      setSessions(listSessions);
       setAuditLogs(logs);
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
@@ -266,25 +988,52 @@ export default function App() {
       setStreamContent('');
       setLiveTools([]);
       setStatusText('');
-      abortRef.current = null;
+      if (chatAbortRef.current === controller) {
+        chatAbortRef.current = null;
+      }
     }
   };
 
-  const activeSession = sessions.find((s) => s.id === activeSessionId);
+  const handleApprovalUpdated = (updated: ApprovalRequest) => {
+    setApprovals((prev) => mergeApprovals(prev, [updated]));
+    void api
+      .listAuditLogs(40)
+      .then(setAuditLogs)
+      .catch(() => {});
+    void api
+      .listRuns()
+      .then(setRuns)
+      .catch(() => {});
+
+    if (activeKindRef.current === 'run' && activeRunIdRef.current) {
+      const runId = activeRunIdRef.current;
+      void refreshRunState(runId);
+      void subscribeToRun(runId, runLastSeqRef.current);
+    } else if (activeKindRef.current === 'session' && activeSessionIdRef.current) {
+      void loadApprovalsForSession(activeSessionIdRef.current);
+    }
+  };
+
+  const clusterName = (id: string) => clusters.find((cluster) => cluster.id === id)?.name ?? (id || '未绑定集群');
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
-      {/* Left Sidebar: Clusters + Sessions */}
-      <aside className="flex w-72 shrink-0 flex-col border-r border-slate-800 bg-slate-900/50">
-        {/* Brand */}
-        <div className="border-b border-slate-800 px-4 py-3.5">
+    <div
+      data-testid="app-shell"
+      className="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100"
+    >
+      {/* Left: Cluster + Incident Run launcher + Runs & Sessions */}
+      <aside
+        data-testid="left-pane"
+        className="flex w-[336px] shrink-0 flex-col border-r border-slate-800 bg-slate-900/50"
+      >
+        <div className="border-b border-slate-800 px-4 py-3">
           <div className="flex items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/20 text-sky-400">
               <Boxes className="h-5 w-5" />
             </div>
-            <div>
-              <h1 className="text-sm font-bold tracking-tight text-slate-100">KubeForge Agent</h1>
-              <p className="text-[11px] text-slate-400">K8s Cloud-Native Dev Platform</p>
+            <div className="min-w-0">
+              <h1 className="text-sm font-bold tracking-tight text-slate-100">KubeForge Incident</h1>
+              <p className="truncate text-[11px] text-slate-400">K8s 故障诊断与受控修复工作台</p>
             </div>
           </div>
           {health && (
@@ -296,327 +1045,584 @@ export default function App() {
           )}
         </div>
 
-        {/* Clusters Section */}
-        <div className="border-b border-slate-800 p-3">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              K8s 集群 ({clusters.length})
+        {/* Cluster selector */}
+        <div className="space-y-2 border-b border-slate-800 p-3">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-slate-400">
+              目标集群 ({clusters.length})
             </span>
             <button
+              type="button"
               onClick={() => setClusterModalOpen(true)}
               className="flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 text-[11px] text-sky-300 hover:bg-slate-700"
             >
               <Plus className="h-3 w-3" />
-              接入
+              接入集群
             </button>
           </div>
-          {clusters.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-slate-800 p-2.5 text-[11px] text-slate-500">
-              未接入集群（支持离线编写与静态校验，接入 Kind/Dev 集群后解锁实时 Dry-Run & Apply）
-            </p>
-          ) : (
-            <div className="max-h-36 space-y-1.5 overflow-y-auto">
-              {clusters.map((c) => (
-                <div key={c.id} className="rounded-lg border border-slate-800 bg-slate-950/60 p-2 text-xs">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1.5 truncate font-medium text-slate-200">
-                      <Server className="h-3 w-3 shrink-0 text-sky-400" />
-                      <span className="truncate">{c.name}</span>
-                    </div>
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-                      {c.environment}
-                    </span>
-                  </div>
-                  <div className="mt-1 space-y-0.5 text-[10px] text-slate-500">
-                    <div className="truncate font-mono text-slate-400" title={c.server_url || c.context_name}>
-                      ctx: <span className="text-sky-300">{c.context_name || '(unpinned)'}</span>
-                      {c.server_url ? ` · ${c.server_url.replace(/^https?:\/\//, '')}` : ''}
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span>ns: {c.namespace}</span>
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => handleTestCluster(c.id)}
-                          className="flex items-center gap-0.5 text-sky-400 hover:underline"
-                        >
-                          <Wifi className="h-2.5 w-2.5" />
-                          测试
-                        </button>
-                        <button
-                          onClick={async () => {
-                            await api.deleteCluster(c.id);
-                            setClusters((prev) => prev.filter((x) => x.id !== c.id));
-                          }}
-                          className="text-slate-500 hover:text-rose-400"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                  {clusterStatus[c.id] && (
-                    <div className="mt-1 truncate font-mono text-[10px] text-slate-400">
-                      {clusterStatus[c.id]}
-                    </div>
-                  )}
+          <select
+            data-testid="cluster-selector"
+            value={selectedClusterId}
+            onChange={(e) => void handleClusterChange(e.target.value)}
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+          >
+            <option value="">未绑定集群（离线预检）</option>
+            {clusters.map((cluster) => (
+              <option key={cluster.id} value={cluster.id}>
+                {cluster.name} · {cluster.environment}
+              </option>
+            ))}
+          </select>
+          {selectedCluster && (
+            <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-2 text-[10px] text-slate-400">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex min-w-0 items-center gap-1 font-mono text-slate-300">
+                  <Server className="h-3 w-3 shrink-0 text-sky-400" />
+                  <span className="truncate">{selectedCluster.context_name || selectedCluster.name}</span>
+                </span>
+                <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-slate-300">
+                  {selectedCluster.delivery_mode === 'gitops_pr' ? 'GitOps PR' : 'Direct Apply'}
+                </span>
+              </div>
+              <div className="mt-1 flex items-center justify-between gap-2 font-mono">
+                <span>ns: {selectedCluster.namespace}</span>
+                <div className="flex items-center gap-2">
+                  {selectedCluster.read_only && <span className="text-amber-300">read-only</span>}
+                  <button
+                    type="button"
+                    onClick={() => void handleTestCluster(selectedCluster.id)}
+                    className="text-sky-400 hover:underline"
+                  >
+                    测试连接
+                  </button>
                 </div>
-              ))}
+              </div>
+              {clusterStatus[selectedCluster.id] && (
+                <div className="mt-1 truncate font-mono text-slate-400">
+                  {clusterStatus[selectedCluster.id]}
+                </div>
+              )}
             </div>
           )}
         </div>
 
-        {/* New Session Button */}
-        <div className="border-b border-slate-800 p-3">
+        {/* Incident Run launcher */}
+        <div className="space-y-2 border-b border-slate-800 p-3">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-slate-400">发起故障排障 Run</span>
+            <span className="font-mono text-[10px] text-slate-500">POST /api/v1/runs</span>
+          </div>
+          <textarea
+            data-testid="run-prompt"
+            rows={3}
+            value={runPrompt}
+            onChange={(e) => setRunPrompt(e.target.value)}
+            placeholder="描述故障现象（如：checkout Pod CrashLoopBackOff，或 Alertmanager 告警 Payload）..."
+            className="w-full resize-none rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+          />
+          <div className="grid grid-cols-2 gap-1.5">
+            <input
+              data-testid="run-namespace"
+              value={runNamespace}
+              onChange={(e) => setRunNamespace(e.target.value)}
+              placeholder="namespace（可选）"
+              className="rounded-md border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
+            />
+            <input
+              data-testid="run-target-kind"
+              value={runTargetKind}
+              onChange={(e) => setRunTargetKind(e.target.value)}
+              placeholder="target_kind（可选）"
+              className="rounded-md border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+          <input
+            data-testid="run-target-name"
+            value={runTargetName}
+            onChange={(e) => setRunTargetName(e.target.value)}
+            placeholder="target_name（可选，用于同工作负载 In-flight 去重）"
+            className="w-full rounded-md border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
+          />
           <button
-            onClick={() => void handleCreateSession()}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-xs font-medium text-white hover:bg-sky-500"
+            type="button"
+            data-testid="start-run-button"
+            disabled={startingRun || !runPrompt.trim()}
+            onClick={() => void handleStartRun()}
+            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
           >
-            <MessageSquarePlus className="h-3.5 w-3.5" />
-            <span>新建研发会话</span>
+            <Activity className="h-3.5 w-3.5" />
+            <span>{startingRun ? '正在发起排障...' : '发起排障 Run'}</span>
           </button>
-        </div>
-
-        {/* Session List */}
-        <div className="flex-1 space-y-1 overflow-y-auto p-2">
-          {sessions.map((s) => (
+          <div className="space-y-1">
+            {INCIDENT_PROMPTS.slice(0, 2).map((prompt) => (
+              <button
+                key={prompt}
+                type="button"
+                onClick={() => setRunPrompt(prompt)}
+                className="block w-full truncate rounded border border-slate-800/80 bg-slate-950/50 px-2 py-1 text-left text-[10px] text-slate-400 hover:border-sky-700 hover:text-slate-200"
+                title={prompt}
+              >
+                {prompt}
+              </button>
+            ))}
+          </div>
+          {runNotice && (
             <div
-              key={s.id}
-              onClick={() => void selectSession(s.id)}
-              className={`group flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-xs transition ${
-                activeSessionId === s.id
-                  ? 'bg-slate-800 text-slate-100'
-                  : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
+              data-testid="run-notice"
+              role="status"
+              className={`rounded-md border px-2 py-1.5 text-[11px] ${
+                runNotice.includes('复用')
+                  ? 'border-amber-700/60 bg-amber-950/30 text-amber-200'
+                  : 'border-sky-800/60 bg-sky-950/30 text-sky-200'
               }`}
             >
-              <div className="min-w-0">
-                <div className="truncate font-medium">{s.title}</div>
-                <div className="text-[10px] text-slate-500">{s.mode}</div>
+              {runNotice}
+            </div>
+          )}
+          {runError && (
+            <div className="rounded-md border border-rose-800/70 bg-rose-950/40 px-2 py-1.5 text-[11px] text-rose-200">
+              {runError}
+            </div>
+          )}
+        </div>
+
+        <div className="flex-1 space-y-4 overflow-y-auto p-2">
+          <section>
+            <div className="mb-1.5 flex items-center justify-between px-1">
+              <span className="text-[11px] font-semibold text-slate-400">
+                排障任务 Runs ({runs.length})
+              </span>
+              <span className="font-mono text-[10px] text-slate-600">in-flight dedup</span>
+            </div>
+            {runs.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-800 px-2.5 py-3 text-[11px] text-slate-500">
+                尚未发起排障 Run。填写故障描述后点击“发起排障 Run”。
               </div>
+            ) : (
+              <div className="space-y-1.5">
+                {runs.map((run) => (
+                  <button
+                    key={run.id}
+                    type="button"
+                    data-testid="run-item"
+                    onClick={() => void selectRun(run.id)}
+                    className={`w-full rounded-lg border px-2.5 py-2 text-left text-xs transition ${
+                      activeKind === 'run' && activeRunId === run.id
+                        ? 'border-sky-500/60 bg-sky-950/30 text-slate-100'
+                        : 'border-slate-800 bg-slate-950/50 text-slate-300 hover:border-slate-700 hover:bg-slate-900/70'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="line-clamp-2 min-w-0 flex-1 font-medium text-slate-200">
+                        {run.user_prompt}
+                      </span>
+                      <RunStatusBadge status={run.status} />
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-slate-500">
+                      {(run.target_kind || run.target_name) && (
+                        <span>
+                          {run.target_kind || 'target'}
+                          {run.target_name ? `/${run.target_name}` : ''}
+                        </span>
+                      )}
+                      <span>ns:{run.namespace}</span>
+                      <span>{new Date(run.created_at).toLocaleTimeString()}</span>
+                      <span className="ml-auto">{run.step_count} steps</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section>
+            <div className="mb-1.5 flex items-center justify-between px-1">
+              <span className="text-[11px] font-semibold text-slate-400">
+                会话 Sessions ({sessions.length})
+              </span>
               <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void handleDeleteSession(s.id);
-                }}
-                className="opacity-0 text-slate-500 hover:text-rose-400 group-hover:opacity-100"
+                type="button"
+                onClick={() => void handleCreateSession()}
+                className="flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 text-[11px] text-sky-300 hover:bg-slate-700"
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                <MessageSquarePlus className="h-3 w-3" />
+                新建
               </button>
             </div>
-          ))}
+            {sessions.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-800 px-2.5 py-3 text-[11px] text-slate-500">
+                暂无会话。排障 Run 会自动创建关联会话，也可新建会话进行交互式诊断。
+              </div>
+            ) : (
+              <div className="space-y-1">
+                {sessions.map((session) => (
+                  <div
+                    key={session.id}
+                    className={`group flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs transition ${
+                      activeKind === 'session' && activeSessionId === session.id
+                        ? 'border-sky-500/60 bg-sky-950/30 text-slate-100'
+                        : 'border-transparent bg-slate-950/40 text-slate-400 hover:bg-slate-900/70 hover:text-slate-200'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      data-testid="session-item"
+                      onClick={() => void selectSession(session.id)}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="truncate font-medium">{session.title}</div>
+                      <div className="font-mono text-[10px] text-slate-500">
+                        {session.mode} · {new Date(session.created_at).toLocaleTimeString()}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteSession(session.id)}
+                      title="删除会话"
+                      className="shrink-0 p-1 text-slate-600 opacity-0 hover:text-rose-400 group-hover:opacity-100"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
         </div>
       </aside>
 
-      {/* Center: Agent Chat & ReAct Timeline */}
-      <main className="flex min-w-0 flex-1 flex-col">
+      {/* Center: Streaming timeline + collapsible OTel Trace waterfall */}
+      <main data-testid="center-pane" className="flex min-w-0 flex-1 flex-col">
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/40 px-4 py-2 text-xs">
           <div className="flex min-w-0 items-center gap-2">
             <Bot className="h-4 w-4 shrink-0 text-sky-400" />
             <span className="truncate font-semibold text-slate-100">
-              {activeSession ? activeSession.title : 'KubeForge Agent 工作区'}
+              {activeKind === 'run'
+                ? `排障 Run · ${activeRunId.slice(0, 8)}`
+                : activeKind === 'session'
+                ? activeSession?.title || '诊断会话'
+                : 'K8s 故障诊断与受控修复工作台'}
             </span>
-            {activeAgentRole && (
-              <span className="shrink-0 rounded bg-violet-500/20 px-2 py-0.5 font-mono text-[10px] text-violet-300">
-                {activeAgentRole}
+            {activeKind === 'run' && activeRun && <RunStatusBadge status={activeRun.status} />}
+            {activeKind === 'session' && (
+              <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                {selectedMode}
               </span>
             )}
           </div>
           <div className="flex items-center gap-2">
-            <select
-              value={selectedMode}
-              onChange={(e) => void handleModeChange(e.target.value as SessionMode)}
-              disabled={streaming}
-              title="实时切换当前会话的 Agent 路由模式"
-              className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 focus:border-sky-500 focus:outline-none disabled:opacity-50"
+            {activeKind === 'run' && activeRun && (
+              <span className="hidden items-center gap-2 font-mono text-[10px] text-slate-500 md:flex">
+                <span>{clusterName(activeRun.cluster_id)}</span>
+                <span>ns:{activeRun.namespace}</span>
+                <span>steps:{activeRun.step_count}</span>
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => void refreshAll()}
+              className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:text-sky-300"
             >
-              <option value="auto">智能路由 (Auto)</option>
-              <option value="operator">锁定 Operator / CRD</option>
-              <option value="manifest">锁定 Manifest / Helm</option>
-              <option value="debug">锁定只读诊断 (Debug)</option>
-            </select>
-            <select
-              value={selectedClusterId}
-              onChange={(e) => void handleClusterChange(e.target.value)}
-              disabled={streaming}
-              title="实时切换当前会话绑定的 K8s 目标集群"
-              className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 focus:border-sky-500 focus:outline-none disabled:opacity-50"
-            >
-              <option value="">离线模式（无集群）</option>
-              {clusters.map((c) => (
-                <option key={c.id} value={c.id}>
-                  集群: {c.name} ({c.environment})
-                </option>
-              ))}
-            </select>
+              <RefreshCw className="h-3 w-3" />
+              刷新
+            </button>
           </div>
         </header>
+
+        {/* Collapsible OTel Trace waterfall */}
+        <div className="border-b border-slate-800 bg-slate-900/35">
+          <button
+            type="button"
+            data-testid="trace-toggle"
+            aria-expanded={traceExpanded}
+            onClick={() => setTraceExpanded((prev) => !prev)}
+            className="flex w-full items-center justify-between px-4 py-2 text-xs"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <Activity className="h-3.5 w-3.5 text-sky-400" />
+              <span className="font-medium text-slate-200">OTel Trace 瀑布</span>
+              <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                {activeKind === 'run' ? `${runTrace?.spans?.length ?? 0} spans` : '仅 Runs'}
+              </span>
+              {activeKind === 'run' && runTrace && (
+                <span className="hidden font-mono text-[10px] text-slate-500 sm:inline">
+                  KV cache {(Math.max(0, runTrace.kv_cache_hit_ratio) * 100).toFixed(1)}% · $
+                  {runTrace.estimated_cost_usd.toFixed(4)}
+                </span>
+              )}
+            </span>
+            <span className="flex shrink-0 items-center gap-1 text-[11px] text-slate-400">
+              {traceExpanded ? '收起' : '展开'}
+              {traceExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+            </span>
+          </button>
+          {traceExpanded && (
+            <div className="max-h-[38vh] overflow-y-auto border-t border-slate-800 bg-slate-950/60 px-4 py-3">
+              {activeKind === 'run' ? (
+                <TraceWaterfall trace={runTrace} loading={runTraceLoading} error={runTraceError} />
+              ) : (
+                <div className="rounded-lg border border-dashed border-slate-800 px-4 py-4 text-center text-[11px] text-slate-500">
+                  选择左侧排障 Run 查看 k8s_agent.run 耗时树、KV Cache 命中率与成本归因。
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         {statusText && (
           <div className="border-b border-slate-800/80 bg-slate-900/30 px-4 py-1 font-mono text-[11px] text-sky-400">
             <span className="animate-pulse">{statusText}</span>
           </div>
         )}
 
-        <div className="flex-1 space-y-4 overflow-y-auto p-4">
-          {messages.length === 0 && !streaming && (
-            <div className="mx-auto mt-12 max-w-xl text-center">
+        <div className="flex-1 overflow-y-auto p-4" data-testid="timeline">
+          {activeKind === '' && (
+            <div className="mx-auto mt-10 max-w-2xl text-center">
               <Sparkles className="mx-auto mb-3 h-10 w-10 text-sky-400" />
-              <h2 className="text-lg font-semibold text-slate-100">K8s 云原生研发智能体</h2>
-              <p className="mt-1 text-xs text-slate-400">
-                支持自动感知集群上下文、生成生产级 Manifest/Helm/Operator 代码、执行静态安全校验与 Server-Side Dry-Run，并通过 L2 审批门禁安全交付。
+              <h2 className="text-lg font-semibold text-slate-100">专注 K8s 故障诊断与受控修复</h2>
+              <p className="mx-auto mt-2 max-w-xl text-xs leading-relaxed text-slate-400">
+                在左侧选择集群并描述故障，系统会执行确定性 Preflight、召回结构化 Runbook、通过只读工具取证，
+                并在 L2 变更前暂停等待人工审批；右侧可查看 YAML Diff、交付通道与一键回滚。
               </p>
               <div className="mt-6 space-y-2 text-left">
-                {STARTER_PROMPTS.map((p, idx) => (
+                {INCIDENT_PROMPTS.map((prompt) => (
                   <button
-                    key={idx}
-                    onClick={() => void handleSend(p)}
+                    key={prompt}
+                    type="button"
+                    onClick={() => setRunPrompt(prompt)}
                     className="block w-full rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3 text-xs text-slate-300 transition hover:border-sky-500/60 hover:bg-slate-900"
                   >
-                    {p}
+                    {prompt}
                   </button>
                 ))}
               </div>
+              <p className="mt-4 text-[11px] text-slate-500">
+                点击示例可填入左侧排障表单；也可在左侧新建会话使用兼容的交互式聊天流。
+              </p>
             </div>
           )}
 
-          {messages.map((m) => {
-            if (m.role === 'tool') {
-              return (
-                <details
-                  key={m.id}
-                  className="rounded-lg border border-slate-800 bg-slate-900/40 px-3 py-2 text-xs text-slate-400"
-                >
-                  <summary className="flex cursor-pointer items-center gap-2 font-mono text-[11px] text-slate-300">
-                    <Wrench className="h-3.5 w-3.5 text-sky-400" />
-                    <span>Tool: {m.tool_name}</span>
-                    <CheckCircle2 className="ml-auto h-3.5 w-3.5 text-emerald-400" />
-                  </summary>
-                  <pre className="mt-2 max-h-48 overflow-auto rounded bg-slate-950 p-2 font-mono text-[11px] text-slate-400">
-                    {m.content}
-                  </pre>
-                </details>
-              );
-            }
-            const isUser = m.role === 'user';
-            return (
-              <div key={m.id} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
-                <div
-                  className={`max-w-[88%] rounded-2xl px-4 py-3 text-xs leading-relaxed ${
-                    isUser
-                      ? 'whitespace-pre-wrap bg-sky-600 text-white'
-                      : 'border border-slate-800 bg-slate-900/80 text-slate-200'
-                  }`}
-                >
-                  {isUser ? m.content : <MarkdownView content={m.content} onLoadYAML={setActiveYAML} />}
-                </div>
-              </div>
-            );
-          })}
+          {activeKind === 'run' && (
+            <div className="space-y-3">
+              {(activeRun || runEvents.length > 0) ? (
+                <>
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-medium text-slate-500">排障请求</div>
+                        <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-slate-100">
+                          {activeRun?.user_prompt || '正在读取排障任务...'}
+                        </p>
+                      </div>
+                      {activeRun && <RunStatusBadge status={activeRun.status} />}
+                    </div>
+                    {activeRun && (
+                      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[10px] text-slate-500">
+                        <span>cluster: {clusterName(activeRun.cluster_id)}</span>
+                        <span>ns: {activeRun.namespace}</span>
+                        {(activeRun.target_kind || activeRun.target_name) && (
+                          <span>
+                            target: {activeRun.target_kind || '-'}
+                            {activeRun.target_name ? `/${activeRun.target_name}` : ''}
+                          </span>
+                        )}
+                        <span>steps: {activeRun.step_count}</span>
+                        <span>
+                          tokens: {activeRun.input_tokens}↑ {activeRun.output_tokens}↓
+                        </span>
+                        <span>cached: {activeRun.cached_tokens}</span>
+                      </div>
+                    )}
+                    {activeRun?.error_message && (
+                      <div className="mt-2 rounded-md border border-rose-800/70 bg-rose-950/30 px-2.5 py-1.5 text-[11px] text-rose-200">
+                        {activeRun.error_message}
+                      </div>
+                    )}
+                  </div>
 
-          {/* Live Tool Trace Cards */}
-          {liveTools.map((t, i) => (
-            <div key={i} className="rounded-lg border border-sky-900/60 bg-slate-900/70 p-2.5 text-xs">
-              <div className="flex items-center gap-2 font-mono text-[11px]">
-                <Wrench className="h-3.5 w-3.5 text-sky-400" />
-                {t.agentRole && (
-                  <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] text-violet-300">
-                    {t.agentRole}
-                  </span>
-                )}
-                <span className="font-semibold text-slate-200">{t.toolName}</span>
-                <span
-                  className={`rounded px-1.5 py-0.5 text-[10px] ${
-                    t.risk === 'L2'
-                      ? 'bg-amber-500/20 text-amber-300'
-                      : t.risk === 'L1'
-                      ? 'bg-sky-500/20 text-sky-300'
-                      : 'bg-emerald-500/20 text-emerald-300'
-                  }`}
-                >
-                  {t.risk}
-                </span>
-                <span className="ml-auto text-[10px] text-slate-400">{t.done ? 'done' : 'running...'}</span>
-              </div>
-              {t.result && (
-                <pre className="mt-1.5 max-h-32 overflow-auto rounded bg-slate-950 p-2 font-mono text-[10px] text-slate-400">
-                  {t.result}
-                </pre>
+                  {runEvents.length === 0 && runStreaming && (
+                    <div className="rounded-lg border border-dashed border-slate-800 px-4 py-6 text-center text-[11px] text-slate-400">
+                      正在订阅 Run 事件流...
+                    </div>
+                  )}
+
+                  {runEvents.map((event, index) => (
+                    <RunEventCard key={`${event.seq}-${index}-${event.event_type}`} event={event} />
+                  ))}
+
+                  {runStreaming && runEvents.length > 0 && (
+                    <div className="flex items-center gap-2 px-1 text-[11px] text-sky-300">
+                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-sky-400" />
+                      <span>事件流监听中（Last-Event-ID / after_seq 断线续传就绪）...</span>
+                    </div>
+                  )}
+                  <div ref={timelineEndRef} />
+                </>
+              ) : (
+                <div className="rounded-lg border border-dashed border-slate-800 px-4 py-8 text-center text-xs text-slate-500">
+                  正在加载排障任务...
+                </div>
               )}
             </div>
-          ))}
-
-          {/* Live Streaming Assistant Response */}
-          {streamContent && (
-            <div className="flex justify-start">
-              <div className="max-w-[88%] rounded-2xl border border-slate-800 bg-slate-900/80 px-4 py-3 text-xs leading-relaxed text-slate-200">
-                <MarkdownView content={streamContent} onLoadYAML={setActiveYAML} />
-              </div>
-            </div>
           )}
 
-          <div ref={chatEndRef} />
+          {activeKind === 'session' && (
+            <div className="space-y-4">
+              {messages.length === 0 && !streaming && (
+                <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-xs text-slate-400">
+                  这会话支持兼容的交互式诊断流。输入故障追问并通过 SSE 实时接收推理与工具结果；
+                  当 Agent 生成修复提案时，审批单会出现在右侧审批与变更面板。
+                </div>
+              )}
+
+              {messages.map((message) => {
+                if (message.role === 'tool') {
+                  return (
+                    <details
+                      key={message.id}
+                      className="rounded-lg border border-slate-800 bg-slate-900/40 px-3 py-2 text-xs text-slate-400"
+                    >
+                      <summary className="flex cursor-pointer items-center gap-2 font-mono text-[11px] text-slate-300">
+                        <Wrench className="h-3.5 w-3.5 text-sky-400" />
+                        <span>Tool: {message.tool_name}</span>
+                        <CheckCircle2 className="ml-auto h-3.5 w-3.5 text-emerald-400" />
+                      </summary>
+                      <pre className="mt-2 max-h-48 overflow-auto rounded bg-slate-950 p-2 font-mono text-[11px] text-slate-400">
+                        {message.content}
+                      </pre>
+                    </details>
+                  );
+                }
+                const isUser = message.role === 'user';
+                return (
+                  <div key={message.id} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
+                    <div
+                      className={`max-w-[88%] rounded-2xl px-4 py-3 text-xs leading-relaxed ${
+                        isUser
+                          ? 'whitespace-pre-wrap bg-sky-600 text-white'
+                          : 'border border-slate-800 bg-slate-900/80 text-slate-200'
+                      }`}
+                    >
+                      {isUser ? message.content : <MarkdownView content={message.content} />}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {liveTools.map((tool, index) => (
+                <div
+                  key={index}
+                  className="rounded-lg border border-sky-900/60 bg-slate-900/70 p-2.5 text-xs"
+                >
+                  <div className="flex items-center gap-2 font-mono text-[11px]">
+                    <Wrench className="h-3.5 w-3.5 text-sky-400" />
+                    {tool.agentRole && (
+                      <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] text-violet-300">
+                        {tool.agentRole}
+                      </span>
+                    )}
+                    <span className="font-semibold text-slate-200">{tool.toolName}</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] ${
+                        tool.risk === 'L2'
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : tool.risk === 'L1'
+                          ? 'bg-sky-500/20 text-sky-300'
+                          : 'bg-emerald-500/20 text-emerald-300'
+                      }`}
+                    >
+                      {tool.risk}
+                    </span>
+                    <span className="ml-auto text-[10px] text-slate-400">
+                      {tool.done ? 'done' : 'running...'}
+                    </span>
+                  </div>
+                  {tool.result && (
+                    <pre className="mt-1.5 max-h-32 overflow-auto rounded bg-slate-950 p-2 font-mono text-[10px] text-slate-400">
+                      {tool.result}
+                    </pre>
+                  )}
+                </div>
+              ))}
+
+              {streamContent && (
+                <div className="flex justify-start">
+                  <div className="max-w-[88%] rounded-2xl border border-slate-800 bg-slate-900/80 px-4 py-3 text-xs leading-relaxed text-slate-200">
+                    <MarkdownView content={streamContent} />
+                  </div>
+                </div>
+              )}
+              <div ref={chatEndRef} />
+            </div>
+          )}
         </div>
 
-        {/* Input Composer */}
-        <div className="border-t border-slate-800 bg-slate-900/50 p-3">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleSend();
-            }}
-            className="flex items-end gap-2"
-          >
-            <textarea
-              rows={2}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleSend();
-                }
+        {activeKind === 'session' && (
+          <div className="border-t border-slate-800 bg-slate-900/50 p-3">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSend();
               }}
-              placeholder="输入 K8s 开发需求（Enter 发送，Shift+Enter 换行）..."
-              className="flex-1 resize-none rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
-            />
-            {streaming ? (
-              <button
-                type="button"
-                onClick={() => abortRef.current?.abort()}
-                className="flex h-10 items-center gap-1 rounded-xl bg-rose-600 px-4 text-xs font-medium text-white hover:bg-rose-500"
-              >
-                <Square className="h-3.5 w-3.5" />
-                停止
-              </button>
-            ) : (
-              <button
-                type="submit"
-                disabled={!input.trim()}
-                className="flex h-10 items-center gap-1 rounded-xl bg-sky-600 px-4 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
-              >
-                <Send className="h-3.5 w-3.5" />
-                发送
-              </button>
-            )}
-          </form>
-        </div>
+              className="flex items-end gap-2"
+            >
+              <textarea
+                data-testid="session-chat-input"
+                rows={2}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSend();
+                  }
+                }}
+                placeholder="输入故障追问（Enter 发送，Shift+Enter 换行）..."
+                className="flex-1 resize-none rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+              />
+              {streaming ? (
+                <button
+                  type="button"
+                  onClick={() => chatAbortRef.current?.abort()}
+                  className="flex h-10 items-center gap-1 rounded-xl bg-rose-600 px-4 text-xs font-medium text-white hover:bg-rose-500"
+                >
+                  <Square className="h-3.5 w-3.5" />
+                  停止
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!input.trim()}
+                  className="flex h-10 items-center gap-1 rounded-xl bg-sky-600 px-4 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  发送
+                </button>
+              )}
+            </form>
+          </div>
+        )}
+
+        {activeKind === 'run' && (
+          <div className="flex items-center justify-between gap-2 border-t border-slate-800 bg-slate-900/50 px-4 py-2 text-[11px] text-slate-500">
+            <span className="truncate">
+              流式事件源：{activeRunId ? `/api/v1/runs/${activeRunId}/stream` : '—'}
+            </span>
+            <span className={`shrink-0 font-mono ${runStreaming ? 'text-sky-300' : 'text-slate-500'}`}>
+              {runStreaming ? 'streaming' : 'idle'}
+            </span>
+          </div>
+        )}
       </main>
 
-      {/* Right Workbench Pane */}
-      <section className="w-[46%] min-w-[440px] max-w-[720px] shrink-0">
+      {/* Right: Approvals/Diff/Rollback + Governance/Runbook */}
+      <section className="w-[44%] min-w-[460px] max-w-[760px] shrink-0">
         <WorkbenchPane
-          activeYAML={activeYAML}
-          onChangeYAML={setActiveYAML}
           approvals={approvals}
           auditLogs={auditLogs}
-          workspaceRefresh={workspaceRefresh}
-          onApprovalUpdated={(updated) => {
-            setApprovals((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
-          }}
-          onRetryApprovalWithAgent={(approval) => {
-            const prompt = `上次 L2 审批执行失败（${approval.summary}，namespace=${approval.namespace}）。错误信息：\n${approval.execution_output || 'unknown error'}\n\n请根据错误根因修正该 YAML，重新运行 manifest_validate 和 manifest_dry_run_diff，并提交新的 L2 审批单。`;
-            void handleSend(prompt);
-          }}
+          onApprovalUpdated={handleApprovalUpdated}
           onRefreshAudit={() => {
-            void api.listAuditLogs(40).then(setAuditLogs);
+            void api.listAuditLogs(40).then(setAuditLogs).catch(() => {});
           }}
         />
       </section>
@@ -624,9 +1630,9 @@ export default function App() {
       <ClusterModal
         open={clusterModalOpen}
         onClose={() => setClusterModalOpen(false)}
-        onCreated={(c) => {
-          setClusters((prev) => [c, ...prev]);
-          void handleClusterChange(c.id);
+        onCreated={(cluster) => {
+          setClusters((prev) => [cluster, ...prev]);
+          void handleClusterChange(cluster.id);
         }}
       />
     </div>

@@ -1,6 +1,6 @@
 import type {
+  AgentRun,
   ApprovalRequest,
-  ASTReport,
   AuditLog,
   ChatMessage,
   Cluster,
@@ -12,11 +12,13 @@ import type {
   KnowledgeHit,
   LocalContextInfo,
   PolicyRule,
-  SandboxRunResult,
+  RunEvent,
+  RunTrace,
   Session,
+  StartRunInput,
+  StartRunResponse,
   StreamEvent,
   ValidationReport,
-  WorkspaceOverview,
 } from './types';
 
 const API_BASE = '/api/v1';
@@ -38,6 +40,55 @@ async function jsonReq<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
+}
+
+interface SSEMessage {
+  id: string;
+  event: string;
+  data: string;
+}
+
+async function readSSE(
+  url: string,
+  init: RequestInit,
+  onMessage: (msg: SSEMessage) => void
+): Promise<void> {
+  const res = await fetch(url, init);
+  if (!res.ok || !res.body) {
+    const text = await res.text().catch(() => '');
+    throw new Error(text || `Stream error (${res.status})`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+
+    const blocks = buffer.split('\n\n');
+    buffer = blocks.pop() ?? '';
+
+    for (const block of blocks) {
+      let id = '';
+      let event = '';
+      let data = '';
+      for (const line of block.split('\n')) {
+        if (line.startsWith('id:')) {
+          id += line.slice(3).trim();
+        } else if (line.startsWith('event:')) {
+          event += line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          data += line.slice(5).trim();
+        }
+      }
+      if (data) {
+        onMessage({ id, event, data });
+      }
+    }
+  }
 }
 
 export const api = {
@@ -78,6 +129,8 @@ export const api = {
       body: JSON.stringify({ manifest_yaml }),
     }),
 
+  listPendingApprovals: async () =>
+    (await jsonReq<{ approvals: ApprovalRequest[] }>('/approvals/pending')).approvals ?? [],
   approveRequest: (id: string, comment: string) =>
     jsonReq<ApprovalRequest>(`/approvals/${id}/approve`, {
       method: 'POST',
@@ -88,35 +141,55 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ comment }),
     }),
+  rollbackApproval: (id: string, comment = '') =>
+    jsonReq<ApprovalRequest>(`/approvals/${id}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ comment }),
+    }),
+
+  // Phase 2B/4: Incident Runs, SSE & OTel Trace
+  startIncidentRun: (payload: StartRunInput) =>
+    jsonReq<StartRunResponse>('/runs', { method: 'POST', body: JSON.stringify(payload) }),
+  listRuns: async () => (await jsonReq<{ runs: AgentRun[] }>('/runs')).runs ?? [],
+  getRun: (id: string) => jsonReq<AgentRun>(`/runs/${id}`),
+  getRunTrace: (id: string) => jsonReq<RunTrace>(`/runs/${id}/trace`),
+  streamRunEvents: async (
+    runId: string,
+    onEvent: (ev: RunEvent) => void,
+    opts?: { afterSeq?: number; signal?: AbortSignal }
+  ): Promise<void> => {
+    const afterSeq = Math.max(0, opts?.afterSeq ?? 0);
+    await readSSE(
+      `${API_BASE}/runs/${encodeURIComponent(runId)}/stream?after_seq=${afterSeq}`,
+      {
+        method: 'GET',
+        headers: { Accept: 'text/event-stream', ...authHeaders() },
+        signal: opts?.signal,
+      },
+      ({ id, event, data }) => {
+        let payload: Record<string, unknown> = {};
+        try {
+          payload = JSON.parse(data) as Record<string, unknown>;
+        } catch {
+          payload = {};
+        }
+        const parsedSeq = Number.parseInt(id, 10);
+        const ev: RunEvent = {
+          seq: Number.isFinite(parsedSeq) ? parsedSeq : 0,
+          run_id: typeof payload.run_id === 'string' ? payload.run_id : runId,
+          event_type: event || (typeof payload.event_type === 'string' ? payload.event_type : 'message'),
+          payload_json: data,
+          created_at: typeof payload.created_at === 'string' ? payload.created_at : new Date().toISOString(),
+        };
+        onEvent(ev);
+      }
+    );
+  },
 
   listAuditLogs: async (limit = 40) =>
     (await jsonReq<{ audit_logs: AuditLog[] }>(`/audit-logs?limit=${limit}`)).audit_logs ?? [],
 
-  listWorkspace: (prefix?: string) =>
-    jsonReq<WorkspaceOverview>(prefix ? `/workspace/files?prefix=${encodeURIComponent(prefix)}` : '/workspace/files'),
-  readWorkspaceFile: (path: string) =>
-    jsonReq<{ path: string; content: string }>(`/workspace/file?path=${encodeURIComponent(path)}`),
-  writeWorkspaceFile: (path: string, content: string) =>
-    jsonReq<{ status: string; path: string }>('/workspace/file', {
-      method: 'PUT',
-      body: JSON.stringify({ path, content }),
-    }),
-  deleteWorkspaceFile: (path: string) =>
-    jsonReq<void>(`/workspace/file?path=${encodeURIComponent(path)}`, {
-      method: 'DELETE',
-    }),
-  inspectOperatorAST: (project_dir: string) =>
-    jsonReq<ASTReport>('/workspace/ast-inspect', {
-      method: 'POST',
-      body: JSON.stringify({ project_dir }),
-    }),
-  runSandboxCheck: (project_dir: string, action: 'all' | 'vet' | 'test' | 'build' = 'all') =>
-    jsonReq<SandboxRunResult>('/workspace/sandbox-check', {
-      method: 'POST',
-      body: JSON.stringify({ project_dir, action }),
-    }),
-
-  // Phase 3: Knowledge Base (RAG)
+  // Phase 3: Knowledge Base (structured Incident Runbooks)
   listKnowledge: async () => (await jsonReq<{ docs: KnowledgeDoc[] }>('/knowledge')).docs ?? [],
   createKnowledge: (payload: { title: string; category: string; tags: string; content: string }) =>
     jsonReq<KnowledgeDoc>('/knowledge', { method: 'POST', body: JSON.stringify(payload) }),
@@ -143,7 +216,7 @@ export const api = {
     }),
   deletePolicy: (id: string) => jsonReq<void>(`/policies/${id}`, { method: 'DELETE' }),
 
-  // Phase 3/4D: Evals & MCP
+  // Phase 3/4: Evals & MCP
   runEvals: (mode: 'smoke' | 'agent' = 'smoke') =>
     jsonReq<EvalReport>(`/evals/run?mode=${mode}`, { method: 'POST' }),
   callMCP: async (method: string, params?: Record<string, unknown>) => {
@@ -161,45 +234,22 @@ export const api = {
     onEvent: (ev: StreamEvent) => void,
     signal?: AbortSignal
   ): Promise<void> => {
-    const res = await fetch(`${API_BASE}/sessions/${sessionId}/chat/stream`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...authHeaders() },
-      body: JSON.stringify({ message }),
-      signal,
-    });
-    if (!res.ok || !res.body) {
-      const text = await res.text().catch(() => '');
-      throw new Error(text || `Stream error (${res.status})`);
-    }
-
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-
-      const blocks = buffer.split('\n\n');
-      buffer = blocks.pop() ?? '';
-
-      for (const block of blocks) {
-        const lines = block.split('\n');
-        let dataLine = '';
-        for (const line of lines) {
-          if (line.startsWith('data:')) {
-            dataLine += line.slice(5).trim();
-          }
-        }
-        if (!dataLine) continue;
+    await readSSE(
+      `${API_BASE}/sessions/${sessionId}/chat/stream`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ message }),
+        signal,
+      },
+      ({ data }) => {
         try {
-          const ev = JSON.parse(dataLine) as StreamEvent;
+          const ev = JSON.parse(data) as StreamEvent;
           onEvent(ev);
         } catch {
-          // ignore partial chunks
+          // ignore malformed chunks
         }
       }
-    }
+    );
   },
 };

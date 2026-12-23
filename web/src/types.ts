@@ -7,6 +7,8 @@ export interface HealthInfo {
   llm_provider: string;
   db_driver: string;
   auth_required?: boolean;
+  rag_embedding_model?: string;
+  rag_rerank_model?: string;
 }
 
 export interface Cluster {
@@ -41,7 +43,7 @@ export interface ConnectionStatus {
   error?: string;
 }
 
-export type SessionMode = 'auto' | 'manifest' | 'operator' | 'debug';
+export type SessionMode = 'auto' | 'manifest' | 'debug';
 
 export interface Session {
   id: string;
@@ -64,10 +66,26 @@ export interface ChatMessage {
   created_at: string;
 }
 
+export type ApprovalStatus =
+  | 'pending'
+  | 'approved'
+  | 'executing'
+  | 'executed'
+  | 'rejected'
+  | 'failed'
+  | 'expired'
+  | 'drift_aborted';
+
+export type DeliveryChannel = 'direct_apply' | 'gitops_pr';
+
 export interface ApprovalRequest {
   id: string;
   session_id: string;
   cluster_id: string;
+  run_id?: string;
+  step_seq?: number;
+  interrupt_id?: string;
+  version?: number;
   action: string;
   namespace: string;
   summary: string;
@@ -78,10 +96,19 @@ export interface ApprovalRequest {
   projected_yaml?: string;
   unified_diff: string;
   validation_notes: string;
-  status: 'pending' | 'approved' | 'rejected' | 'executed' | 'failed';
+  status: ApprovalStatus;
   reviewer_comment?: string;
   execution_output?: string;
+  target_kind?: string;
+  target_name?: string;
+  target_resource_version?: string;
+  delivery_channel?: DeliveryChannel | string;
+  gitops_managed_by?: string;
+  pr_url?: string;
+  expires_at?: string;
+  rollback_status?: string;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface ValidationFinding {
@@ -116,7 +143,7 @@ export interface AuditLog {
 }
 
 export interface StreamEvent {
-  type: 'status' | 'token' | 'tool_start' | 'tool_result' | 'artifact' | 'approval' | 'workspace_changed' | 'done' | 'error';
+  type: 'status' | 'token' | 'tool_start' | 'tool_result' | 'artifact' | 'approval' | 'done' | 'error';
   agent_role?: string;
   content?: string;
   tool_name?: string;
@@ -127,55 +154,17 @@ export interface StreamEvent {
   iteration?: number;
 }
 
-export interface WorkspaceFileEntry {
-  path: string;
-  size: number;
-  language: string;
-}
-
-export interface WorkspaceOverview {
-  projects: string[];
-  files: WorkspaceFileEntry[];
-}
-
-export interface ASTFinding {
-  severity: 'ERROR' | 'WARNING' | 'INFO';
-  file: string;
-  rule: string;
-  message: string;
-}
-
-export interface ASTReport {
-  valid: boolean;
-  files_scanned: number;
-  has_crd_markers: boolean;
-  has_reconcile_method: boolean;
-  has_finalizer_logic: boolean;
-  has_rbac_markers: boolean;
-  has_webhook_logic: boolean;
-  has_status_subresource?: boolean;
-  has_not_found_handling?: boolean;
-  has_owner_reference?: boolean;
-  findings: ASTFinding[];
-}
-
-export interface SandboxRunResult {
-  command: string;
-  work_dir: string;
-  driver: string;
-  passed: boolean;
-  exit_code: number;
-  duration_ms: number;
-  output: string;
-}
-
 export interface KnowledgeDoc {
   id: string;
   title: string;
   category: string;
   tags: string;
   content: string;
+  symptom_patterns?: string;
+  scope?: string;
+  exclusion_rules?: string;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface KnowledgeHit {
@@ -217,4 +206,96 @@ export interface EvalReport {
   total_ms: number;
   total_tokens?: number;
   cases: EvalCaseResult[];
+}
+
+export type RunStatus =
+  | 'queued'
+  | 'running'
+  | 'waiting_approval'
+  | 'resuming'
+  | 'verifying'
+  | 'succeeded'
+  | 'failed'
+  | 'expired'
+  | 'aborted';
+
+export interface AgentRun {
+  id: string;
+  session_id: string;
+  cluster_id: string;
+  namespace: string;
+  target_kind?: string;
+  target_name?: string;
+  user_prompt: string;
+  status: RunStatus;
+  step_count: number;
+  trace_id?: string;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  estimated_cost_usd: number;
+  error_message?: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  finished_at?: string;
+}
+
+export interface RunEvent {
+  seq: number;
+  run_id: string;
+  event_type: string;
+  payload_json: string;
+  created_at: string;
+}
+
+export interface TraceSpan {
+  span_id: string;
+  trace_id: string;
+  parent_span_id?: string;
+  run_id: string;
+  kind: 'run' | 'node' | 'llm' | 'tool' | string;
+  name: string;
+  status: 'ok' | 'error' | 'interrupted' | string;
+  latency_ms: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  cost_usd: number;
+  attrs_json?: string;
+  started_at: string;
+}
+
+export interface TraceNode {
+  span: TraceSpan;
+  children?: TraceNode[];
+}
+
+export interface RunTrace {
+  run_id: string;
+  trace_id?: string;
+  status?: RunStatus;
+  spans: TraceSpan[];
+  tree?: TraceNode[];
+  total_latency_ms: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  estimated_cost_usd: number;
+  kv_cache_hit_ratio: number;
+}
+
+export interface StartRunInput {
+  session_id?: string;
+  cluster_id?: string;
+  namespace?: string;
+  target_kind?: string;
+  target_name?: string;
+  user_prompt: string;
+}
+
+export interface StartRunResponse {
+  run_id: string;
+  deduplicated: boolean;
+  run: AgentRun;
 }

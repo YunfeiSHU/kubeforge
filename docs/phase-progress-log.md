@@ -15,9 +15,9 @@
 | **Phase 2A** | 引入 CloudWeGo Eino、LLM 适配与 7 节点 StateGraph 核心编排 | ✅ Done | `1774569` | `-race` 14 组 Eino 图/中断恢复/熔断单测 + 全库 12/12 包全绿 |
 | **Phase 2B** | Interrupt/Resume 审批闭环、集群 RV 漂移校验、GitOps 双轨与 PostFixVerifier | ✅ Done | `d05bb31` | `-race` K8s 稳态/GitOps + HTTP 并发审批/SSE 回放全绿 + 全库 12/12 包全绿 |
 | **Phase 3** | KV Cache Static Prefix + 三阶梯上下文压缩 + 变更溯源工具 + Runbook 混合检索 | ✅ Done | `84217b8` | `-race` 上下文三阶梯 + Revision Diff + 6 类 Runbook Top-1 100% 命中 |
-| **Phase 4A** | MCP Client（`eino-ext`）+ OTel GenAI Callback 树状可观测与成本归因 | ✅ Done | `feat(phase-4a)` | `-race` MCP HTTP Mock/写拦截 + OTel 父子 Span 树/成本归因 + 全库 14/14 包全绿 |
-| **Phase 4B** | 前端收敛为三栏故障排障工作台（含 OTel 耗时树、Diff 审批与回滚） | 🔄 In Progress | — | — |
-| **Phase 5** | Kind 6 场景故障注入评测基准（`Pass@1 / Pass^3` + LLM-as-a-Judge） | ⏳ Pending | — | — |
+| **Phase 4A** | MCP Client（`eino-ext`）+ OTel GenAI Callback 树状可观测与成本归因 | ✅ Done | `0493a30` | `-race` MCP HTTP Mock/写拦截 + OTel 父子 Span 树/成本归因 + 全库 14/14 包全绿 |
+| **Phase 4B** | 前端收敛为三栏故障排障工作台（含 OTel 耗时树、Diff 审批与回滚） | ✅ Done | `feat(phase-4b)` | `npm run build` 2.59s 零错误 + 真实 Go/DeepSeek/Playwright E2E 全绿（71.2% KV Cache 命中 / 21 Spans） |
+| **Phase 5** | Kind 6 场景故障注入评测基准（`Pass@1 / Pass^3` + LLM-as-a-Judge） | 🔄 In Progress | — | — |
 
 ---
 
@@ -112,3 +112,16 @@
 - **主控白盒验收**：
   - 实测命令：`go test -race -count=1 -v -timeout 90s ./internal/tools/mcpclient/... ./internal/infra/telemetry/...` && `go build ./...` && `go test -count=1 ./...`
   - 结果：`TestManagerLoadsHTTPMockServerAndInvokesTool`、`TestManagerDefaultsReadOnlyAndAppliesAllowedWhitelist`、`TestEinoOTelCallbackBuildsSpanTreeAndPersistsSpans`、`TestEstimateCostAndKVCacheHelpers` + `-race` + 全库 14/14 包全绿。
+
+---
+
+## Phase 4B：前端收敛为三栏故障排障工作台与真实服务白盒 E2E 验收
+- **时间**：2026-12-23
+- **执行者**：DS Worker（`sessionId=5951ed3d-7444-4074-8d2b-12c6bf642c05`, `taskKey=PHASE-4B-WEB-WORKBENCH`, `effort=high`，257k 触发主控止损接管并移除冗余 `monacoSetup.ts` 恢复 2.59s 轻量化构建）+ 主控真实服务 Playwright 白盒验收与截图复核
+- **核心动作**：
+  - 移除 `web/src/components/WorkspaceIDE.tsx` 及所有 `/api/v1/workspace/*`、`OperatorCoder` 死代码。
+  - 更新 `web/src/types.ts`、`web/src/api.ts`，补齐 `/api/v1/runs*`、`Last-Event-ID`/`after_seq` SSE、`/trace`、`/rollback` 客户端封装。
+  - 新增 `web/src/components/TraceWaterfall.tsx`，收敛 `App.tsx`、`WorkbenchPane.tsx`、`GovernancePane.tsx` 为左（集群 + Run/Session 列表 + 发起排障）/ 中（流式诊断时间线 + OTel 耗时瀑布）/ 右（Diff 审批与回滚 + 结构化 Runbook 治理）三栏工作台。
+- **主控白盒验收**：
+  - 构建：`cd web && npm run build` 2.59s 零错误产出 `web/dist`。
+  - 真实 E2E：启动真实 Go 服务（`127.0.0.1:18088` + 临时 SQLite + 托管 `web/dist`），用本机 Playwright Edge 通道实测首页加载、6 份结构化 Runbook、真实发起 `POST /api/v1/runs`（DeepSeek 实跑 21 个父子 OTel Span，实测 **KV Cache 命中率 71.2%**、单次成本 \$0.0028、0 Console Error / 0 Page Error），静态截图视觉复核通过。
