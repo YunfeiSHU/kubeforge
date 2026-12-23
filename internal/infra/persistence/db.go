@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/glebarez/sqlite"
@@ -62,27 +63,101 @@ type MessageModel struct {
 func (MessageModel) TableName() string { return "messages" }
 
 type ApprovalModel struct {
-	ID              string `gorm:"primaryKey;size:64"`
-	SessionID       string `gorm:"size:64;index;not null"`
-	ClusterID       string `gorm:"size:64;index"`
-	Action          string `gorm:"size:64;not null"`
-	Namespace       string `gorm:"size:128"`
-	Summary         string `gorm:"size:512"`
-	RiskLevel       string `gorm:"size:16;not null"`
-	RiskNotes       string `gorm:"type:text"`
-	ManifestYAML    string `gorm:"type:text"`
-	PreviousYAML    string `gorm:"type:text"`
-	ProjectedYAML   string `gorm:"type:text"`
-	UnifiedDiff     string `gorm:"type:text"`
-	ValidationNotes string `gorm:"type:text"`
-	Status          string `gorm:"size:32;index;not null"`
-	ReviewerComment string `gorm:"type:text"`
-	ExecutionOutput string `gorm:"type:text"`
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	ID                    string     `gorm:"primaryKey;size:64"`
+	SessionID             string     `gorm:"size:64;index;not null"`
+	ClusterID             string     `gorm:"size:64;index"`
+	RunID                 *string    `gorm:"size:64;uniqueIndex:uniq_run_step"`
+	StepSeq               *int       `gorm:"uniqueIndex:uniq_run_step"`
+	Version               int        `gorm:"default:1"`
+	Action                string     `gorm:"size:64;not null"`
+	Namespace             string     `gorm:"size:128"`
+	Summary               string     `gorm:"size:512"`
+	RiskLevel             string     `gorm:"size:16;not null"`
+	RiskNotes             string     `gorm:"type:text"`
+	ManifestYAML          string     `gorm:"type:text"`
+	PreviousYAML          string     `gorm:"type:text"`
+	ProjectedYAML         string     `gorm:"type:text"`
+	UnifiedDiff           string     `gorm:"type:text"`
+	ValidationNotes       string     `gorm:"type:text"`
+	Status                string     `gorm:"size:32;index;not null"`
+	ReviewerComment       string     `gorm:"type:text"`
+	ExecutionOutput       string     `gorm:"type:text"`
+	TargetKind            string     `gorm:"size:64"`
+	TargetName            string     `gorm:"size:255"`
+	TargetResourceVersion string     `gorm:"size:64"`
+	DeliveryChannel       string     `gorm:"size:32"`
+	GitOpsManagedBy       string     `gorm:"size:64"`
+	PRURL                 string     `gorm:"size:512"`
+	ExpiresAt             *time.Time `gorm:"index"`
+	RollbackStatus        string     `gorm:"size:32"`
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
 }
 
 func (ApprovalModel) TableName() string { return "approvals" }
+
+type AgentRunModel struct {
+	ID               string `gorm:"primaryKey;size:64"`
+	SessionID        string `gorm:"size:64;index"`
+	ClusterID        string `gorm:"size:64;index"`
+	Namespace        string `gorm:"size:128"`
+	TargetKind       string `gorm:"size:64"`
+	TargetName       string `gorm:"size:255"`
+	UserPrompt       string `gorm:"type:text"`
+	Status           string `gorm:"size:32;index"`
+	StepCount        int
+	TraceID          string `gorm:"size:64"`
+	InputTokens      int
+	OutputTokens     int
+	CachedTokens     int
+	EstimatedCostUSD float64
+	ErrorMessage     string `gorm:"type:text"`
+	Version          int    `gorm:"default:1"`
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	FinishedAt       *time.Time
+}
+
+func (AgentRunModel) TableName() string { return "agent_runs" }
+
+type RunEventModel struct {
+	Seq         int64  `gorm:"primaryKey;autoIncrement"`
+	RunID       string `gorm:"size:64;index;not null"`
+	EventType   string `gorm:"size:32"`
+	PayloadJSON string `gorm:"type:text"`
+	CreatedAt   time.Time
+}
+
+func (RunEventModel) TableName() string { return "run_events" }
+
+type AgentCheckpointModel struct {
+	CheckPointID string `gorm:"column:checkpoint_id;primaryKey;size:128"`
+	RunID        string `gorm:"size:64;index"`
+	Payload      []byte
+	ExpiresAt    time.Time `gorm:"index"`
+	UpdatedAt    time.Time
+}
+
+func (AgentCheckpointModel) TableName() string { return "agent_checkpoints" }
+
+type TraceSpanModel struct {
+	SpanID       string `gorm:"primaryKey;size:32"`
+	TraceID      string `gorm:"size:64;index"`
+	ParentSpanID string `gorm:"size:32"`
+	RunID        string `gorm:"size:64;index"`
+	Kind         string `gorm:"size:16"`
+	Name         string `gorm:"size:128"`
+	Status       string `gorm:"size:16"`
+	LatencyMs    int64
+	InputTokens  int
+	OutputTokens int
+	CachedTokens int
+	CostUSD      float64
+	AttrsJSON    string `gorm:"type:text"`
+	StartedAt    time.Time
+}
+
+func (TraceSpanModel) TableName() string { return "trace_spans" }
 
 type AuditLogModel struct {
 	ID        string `gorm:"primaryKey;size:64"`
@@ -99,14 +174,17 @@ type AuditLogModel struct {
 func (AuditLogModel) TableName() string { return "audit_logs" }
 
 type KnowledgeDocModel struct {
-	ID            string `gorm:"primaryKey;size:64"`
-	Title         string `gorm:"size:255;not null"`
-	Category      string `gorm:"size:64;index"`
-	Tags          string `gorm:"size:255"`
-	Content       string `gorm:"type:text;not null"`
-	EmbeddingJSON string `gorm:"type:text"`
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID              string `gorm:"primaryKey;size:64"`
+	Title           string `gorm:"size:255;not null"`
+	Category        string `gorm:"size:64;index"`
+	Tags            string `gorm:"size:255"`
+	Content         string `gorm:"type:text;not null"`
+	SymptomPatterns string `gorm:"size:512"`
+	Scope           string `gorm:"size:255"`
+	ExclusionRules  string `gorm:"type:text"`
+	EmbeddingJSON   string `gorm:"type:text"`
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 func (KnowledgeDocModel) TableName() string { return "knowledge_docs" }
@@ -131,7 +209,10 @@ func OpenDB(cfg config.DatabaseConfig) (*gorm.DB, error) {
 		Logger: logger.Default.LogMode(logger.Warn),
 	}
 
-	var dialector gorm.Dialector
+	var (
+		dialector gorm.Dialector
+		sqliteDSN string
+	)
 	switch cfg.Driver {
 	case "postgres", "postgresql":
 		dialector = postgres.Open(cfg.DSN)
@@ -140,6 +221,7 @@ func OpenDB(cfg config.DatabaseConfig) (*gorm.DB, error) {
 		if dsn == "" {
 			dsn = "data/kubeforge.db"
 		}
+		sqliteDSN = dsn
 		if dsn != ":memory:" {
 			if err := os.MkdirAll(filepath.Dir(dsn), 0o755); err != nil {
 				return nil, fmt.Errorf("create sqlite dir: %w", err)
@@ -157,13 +239,20 @@ func OpenDB(cfg config.DatabaseConfig) (*gorm.DB, error) {
 
 	// Enable WAL + busy_timeout on file-backed SQLite to prevent SQLITE_BUSY under concurrent SSE/audit writes.
 	if cfg.Driver == "sqlite" || cfg.Driver == "" {
-		if cfg.DSN != ":memory:" {
+		memory := sqliteDSN == ":memory:" || strings.Contains(sqliteDSN, "mode=memory") || strings.Contains(sqliteDSN, "file::memory:")
+		if !memory {
 			_ = db.Exec("PRAGMA journal_mode=WAL;").Error
 			_ = db.Exec("PRAGMA busy_timeout=5000;").Error
 			_ = db.Exec("PRAGMA foreign_keys=ON;").Error
 		}
 		if sqlDB, err := db.DB(); err == nil {
-			sqlDB.SetMaxOpenConns(1)
+			if memory {
+				sqlDB.SetMaxOpenConns(1)
+			} else {
+				// File-backed SQLite uses WAL so a small pool is safe and lets concurrent CAS attempts overlap.
+				sqlDB.SetMaxOpenConns(4)
+				sqlDB.SetMaxIdleConns(4)
+			}
 		}
 	}
 
@@ -175,6 +264,10 @@ func OpenDB(cfg config.DatabaseConfig) (*gorm.DB, error) {
 		&AuditLogModel{},
 		&KnowledgeDocModel{},
 		&PolicyRuleModel{},
+		&AgentRunModel{},
+		&RunEventModel{},
+		&AgentCheckpointModel{},
+		&TraceSpanModel{},
 	); err != nil {
 		return nil, fmt.Errorf("auto migrate: %w", err)
 	}

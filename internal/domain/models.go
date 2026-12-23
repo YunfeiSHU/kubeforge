@@ -89,33 +89,55 @@ type Message struct {
 type ApprovalStatus string
 
 const (
-	ApprovalPending  ApprovalStatus = "pending"
-	ApprovalApproved ApprovalStatus = "approved"
-	ApprovalRejected ApprovalStatus = "rejected"
-	ApprovalExecuted ApprovalStatus = "executed"
-	ApprovalFailed   ApprovalStatus = "failed"
+	ApprovalPending      ApprovalStatus = "pending"
+	ApprovalApproved     ApprovalStatus = "approved"
+	ApprovalRejected     ApprovalStatus = "rejected"
+	ApprovalExecuted     ApprovalStatus = "executed"
+	ApprovalFailed       ApprovalStatus = "failed"
+	ApprovalExecuting    ApprovalStatus = "executing"
+	ApprovalExpired      ApprovalStatus = "expired"
+	ApprovalDriftAborted ApprovalStatus = "drift_aborted"
 )
 
 // ApprovalRequest represents a gated L2 cluster mutation awaiting human sign-off.
 type ApprovalRequest struct {
-	ID              string         `json:"id"`
-	SessionID       string         `json:"session_id"`
-	ClusterID       string         `json:"cluster_id"`
-	Action          string         `json:"action"` // e.g., "k8s_apply_manifest"
-	Namespace       string         `json:"namespace"`
-	Summary         string         `json:"summary"`
-	RiskLevel       RiskLevel      `json:"risk_level"`
-	RiskNotes       string         `json:"risk_notes"`
-	ManifestYAML    string         `json:"manifest_yaml"`
-	PreviousYAML    string         `json:"previous_yaml"`
-	ProjectedYAML   string         `json:"projected_yaml,omitempty"`
-	UnifiedDiff     string         `json:"unified_diff"`
-	ValidationNotes string         `json:"validation_notes"`
-	Status          ApprovalStatus `json:"status"`
-	ReviewerComment string         `json:"reviewer_comment,omitempty"`
-	ExecutionOutput string         `json:"execution_output,omitempty"`
-	CreatedAt       time.Time      `json:"created_at"`
-	UpdatedAt       time.Time      `json:"updated_at"`
+	ID                    string         `json:"id"`
+	SessionID             string         `json:"session_id"`
+	ClusterID             string         `json:"cluster_id"`
+	RunID                 string         `json:"run_id,omitempty"`
+	StepSeq               int            `json:"step_seq,omitempty"`
+	Version               int            `json:"version"`
+	Action                string         `json:"action"` // e.g., "k8s_apply_manifest"
+	Namespace             string         `json:"namespace"`
+	Summary               string         `json:"summary"`
+	RiskLevel             RiskLevel      `json:"risk_level"`
+	RiskNotes             string         `json:"risk_notes"`
+	ManifestYAML          string         `json:"manifest_yaml"`
+	PreviousYAML          string         `json:"previous_yaml"`
+	ProjectedYAML         string         `json:"projected_yaml,omitempty"`
+	UnifiedDiff           string         `json:"unified_diff"`
+	ValidationNotes       string         `json:"validation_notes"`
+	Status                ApprovalStatus `json:"status"`
+	ReviewerComment       string         `json:"reviewer_comment,omitempty"`
+	ExecutionOutput       string         `json:"execution_output,omitempty"`
+	TargetKind            string         `json:"target_kind,omitempty"`
+	TargetName            string         `json:"target_name,omitempty"`
+	TargetResourceVersion string         `json:"target_resource_version,omitempty"`
+	DeliveryChannel       string         `json:"delivery_channel,omitempty"`
+	GitOpsManagedBy       string         `json:"gitops_managed_by,omitempty"`
+	PRURL                 string         `json:"pr_url,omitempty"`
+	ExpiresAt             *time.Time     `json:"expires_at,omitempty"`
+	RollbackStatus        string         `json:"rollback_status,omitempty"`
+	CreatedAt             time.Time      `json:"created_at"`
+	UpdatedAt             time.Time      `json:"updated_at"`
+}
+
+// ApprovalTransitionPatch carries optional fields updated atomically during a CAS transition.
+type ApprovalTransitionPatch struct {
+	ReviewerComment string
+	ExecutionOutput string
+	PRURL           string
+	RollbackStatus  string
 }
 
 // AuditLog records every L0/L1/L2 action and approval decision for traceability.
@@ -159,6 +181,9 @@ type ApprovalRepository interface {
 	ListPending(ctx context.Context) ([]*ApprovalRequest, error)
 	ClaimPending(ctx context.Context, id string, nextStatus ApprovalStatus, comment string) (bool, error)
 	Update(ctx context.Context, a *ApprovalRequest) error
+	UpsertByRunStep(ctx context.Context, req *ApprovalRequest) (*ApprovalRequest, error)
+	TransitionStatusCAS(ctx context.Context, id string, expectedVersion int, fromStatus, toStatus ApprovalStatus, patch ApprovalTransitionPatch) (*ApprovalRequest, error)
+	ExpirePending(ctx context.Context, now time.Time) (int64, error)
 }
 
 type AuditRepository interface {

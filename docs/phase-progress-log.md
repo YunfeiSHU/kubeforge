@@ -10,9 +10,9 @@
 | 阶段 | 名称 | 状态 | Commit / Tag | 验收结论 |
 | :--- | :--- | :---: | :--- | :--- |
 | **Phase 0** | Git 基线建仓、备份标签与设计 RFC 落盘 | ✅ Done | `archive/pre-eino-platform` | 基线 `go test ./...` 全绿 |
-| **Phase 1A** | 仓库安全瘦身（剥离 Operator/Sandbox/Helm，保留 GitOps） | ✅ Done | `refactor(phase-1a)` | `go build` & `go test -count=1 ./...` 11/11 包全绿 |
-| **Phase 1B** | 单库底座升级（Runs/Events/CheckPointStore/Spans/CAS Approval） | 🔄 In Progress | — | — |
-| **Phase 2A** | 引入 CloudWeGo Eino、LLM 适配与 7 节点 StateGraph 核心编排 | ⏳ Pending | — | — |
+| **Phase 1A** | 仓库安全瘦身（剥离 Operator/Sandbox/Helm，保留 GitOps） | ✅ Done | `6614646` | `go build` & `go test -count=1 ./...` 11/11 包全绿 |
+| **Phase 1B** | 单库底座升级（Runs/Events/CheckPointStore/Spans/CAS Approval） | ✅ Done | `feat(phase-1b)` | `-race` 6 组并发/幂等单测 + 全库 12/12 包全绿 |
+| **Phase 2A** | 引入 CloudWeGo Eino、LLM 适配与 7 节点 StateGraph 核心编排 | 🔄 In Progress | — | — |
 | **Phase 2B** | Interrupt/Resume 审批闭环、集群 RV 漂移校验、GitOps 双轨与 PostFixVerifier | ⏳ Pending | — | — |
 | **Phase 3** | KV Cache Static Prefix + 三阶梯上下文压缩 + 变更溯源工具 + Runbook 混合检索 | ⏳ Pending | — | — |
 | **Phase 4** | MCP Client（`eino-ext`）+ OTel GenAI Callback 可观测 + 三栏前端收敛 | ⏳ Pending | — | — |
@@ -42,3 +42,16 @@
   - 边界审查：`git status --short` 确认 `web/`、`docs/`、`internal/infra/gitops/` 零越界改动。
   - 实测命令：`go build ./...` && `go test -count=1 ./...`
   - 结果：11/11 测试包全绿（`agent`, `config`, `evals`, `gitops`, `k8sclient`, `llm`, `mcp`, `rag`, `http`, `manifest`, `crypto`, `safepath`）。
+
+---
+
+## Phase 1B：单库底座升级（Runs / Events / CheckPointStore / TraceSpans / CAS Approval）
+- **时间**：2026-12-23
+- **执行者**：DS Worker（`sessionId=7e726794-fcf3-4c4a-86fc-0223f1e2a665`, `taskKey=PHASE-1B-STORAGE`, `effort=high`）+ 主控白盒验收与提交
+- **核心动作**：
+  - 领域层新增 `internal/domain/incident.go`，扩展 `internal/domain/models.go` 与 `internal/domain/phase3.go`：定义 `AgentRun`、`RunEvent`、`TraceSpan`、Eino 签名兼容的 `CheckPointStore` 接口、Approval 乐观锁 CAS / 幂等建单 / TTL 过期 / 集群 `target_resource_version` 锚点及 Runbook 结构化字段。
+  - 持久化层升级 `db.go` / `store.go` / `phase3.go`，新增 `incident_store.go`、`checkpoint_store.go`、`incident_store_test.go`：SQLite 开启 WAL + `busy_timeout=5000`，`approvals` 使用 NULL 安全的 `(run_id, step_seq)` 联合唯一索引，实现 `CreateOrFindActiveRun`、`TransitionApprovalStatusCAS`、`SQLCheckPointStore`（30min 默认 TTL）。
+- **主控白盒验收**：
+  - 边界审查：`git status --short` 确认仅触碰 `internal/domain/` 与 `internal/infra/persistence/`。
+  - 实测命令：`go test -race -count=1 -v ./internal/infra/persistence/...` && `go build ./...` && `go test -count=1 ./...`
+  - 结果：`TestApprovalStatusCASConcurrentRace`（10 协程并发 CAS 仅 1 胜出）、`TestApprovalUpsertIdempotencyAndExpiry`、`TestInFlightRunDeduplication`、`TestRunEventReplayAfterLastEventID`、`TestSQLCheckPointStore`、`TestTraceSpanTreeAndStructuredRunbook` 全绿；全库 12/12 包全绿。

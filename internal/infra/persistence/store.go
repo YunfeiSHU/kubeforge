@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 
 	"github.com/kubeforge/k8s-dev-agent/internal/domain"
@@ -209,26 +210,10 @@ func (s *Store) ListMessagesBySession(ctx context.Context, sessionID string) ([]
 // --- ApprovalRepository ---
 
 func (s *Store) CreateApproval(ctx context.Context, a *domain.ApprovalRequest) error {
-	m := ApprovalModel{
-		ID:              a.ID,
-		SessionID:       a.SessionID,
-		ClusterID:       a.ClusterID,
-		Action:          a.Action,
-		Namespace:       a.Namespace,
-		Summary:         a.Summary,
-		RiskLevel:       string(a.RiskLevel),
-		RiskNotes:       a.RiskNotes,
-		ManifestYAML:    a.ManifestYAML,
-		PreviousYAML:    a.PreviousYAML,
-		ProjectedYAML:   a.ProjectedYAML,
-		UnifiedDiff:     a.UnifiedDiff,
-		ValidationNotes: a.ValidationNotes,
-		Status:          string(a.Status),
-		ReviewerComment: a.ReviewerComment,
-		ExecutionOutput: a.ExecutionOutput,
-		CreatedAt:       a.CreatedAt,
-		UpdatedAt:       a.UpdatedAt,
+	if a.Version <= 0 {
+		a.Version = 1
 	}
+	m := approvalToModel(a)
 	return s.db.WithContext(ctx).Create(&m).Error
 }
 
@@ -291,26 +276,241 @@ func (s *Store) UpdateApproval(ctx context.Context, a *domain.ApprovalRequest) e
 	}).Error
 }
 
+const defaultApprovalTTL = 30 * time.Minute
+
+// UpsertByRunStep creates at most one approval per (run_id, step_seq).
+// Legacy approvals with an empty run_id are stored with NULL run_id/step_seq and never collide.
+func (s *Store) UpsertApprovalByRunStep(ctx context.Context, req *domain.ApprovalRequest) (*domain.ApprovalRequest, error) {
+	if req == nil {
+		return nil, domain.ErrInvalidInput
+	}
+	now := time.Now().UTC()
+	if req.ID == "" {
+		req.ID = uuid.NewString()
+	}
+	if req.Status == "" {
+		req.Status = domain.ApprovalPending
+	}
+	if req.Version <= 0 {
+		req.Version = 1
+	}
+	if req.CreatedAt.IsZero() {
+		req.CreatedAt = now
+	} else {
+		req.CreatedAt = req.CreatedAt.UTC()
+	}
+	if req.UpdatedAt.IsZero() {
+		req.UpdatedAt = now
+	} else {
+		req.UpdatedAt = req.UpdatedAt.UTC()
+	}
+	if req.ExpiresAt == nil {
+		exp := now.Add(defaultApprovalTTL)
+		req.ExpiresAt = &exp
+	} else {
+		exp := req.ExpiresAt.UTC()
+		req.ExpiresAt = &exp
+	}
+
+	if req.RunID != "" {
+		if existing, err := s.findApprovalByRunStep(ctx, req.RunID, req.StepSeq); err == nil {
+			return existing, nil
+		} else if !errors.Is(err, domain.ErrNotFound) {
+			return nil, err
+		}
+	}
+
+	m := approvalToModel(req)
+	if err := s.db.WithContext(ctx).Create(&m).Error; err != nil {
+		// Another writer may have won the unique (run_id, step_seq) race; return the winner.
+		if req.RunID != "" {
+			if existing, findErr := s.findApprovalByRunStep(ctx, req.RunID, req.StepSeq); findErr == nil {
+				return existing, nil
+			}
+		}
+		return nil, err
+	}
+	return toDomainApproval(&m), nil
+}
+
+func (s *Store) findApprovalByRunStep(ctx context.Context, runID string, stepSeq int) (*domain.ApprovalRequest, error) {
+	var m ApprovalModel
+	q := s.db.WithContext(ctx).Where("run_id = ?", runID)
+	if stepSeq == 0 {
+		q = q.Where("step_seq IS NULL")
+	} else {
+		q = q.Where("step_seq = ?", stepSeq)
+	}
+	err := q.First(&m).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return toDomainApproval(&m), nil
+}
+
+// TransitionStatusCAS applies an atomic optimistic-lock transition on an approval.
+func (s *Store) TransitionApprovalStatusCAS(ctx context.Context, id string, expectedVersion int, fromStatus, toStatus domain.ApprovalStatus, patch domain.ApprovalTransitionPatch) (*domain.ApprovalRequest, error) {
+	now := time.Now().UTC()
+	var current ApprovalModel
+	err := s.db.WithContext(ctx).First(&current, "id = ?", id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if current.ExpiresAt != nil && now.After(current.ExpiresAt.UTC()) {
+		return nil, domain.ErrApprovalExpired
+	}
+	if current.Status != string(fromStatus) || current.Version != expectedVersion {
+		return nil, domain.ErrConflict
+	}
+
+	updates := map[string]any{
+		"status":     string(toStatus),
+		"version":    gorm.Expr("version + 1"),
+		"updated_at": now,
+	}
+	if patch.ReviewerComment != "" {
+		updates["reviewer_comment"] = patch.ReviewerComment
+	}
+	if patch.ExecutionOutput != "" {
+		updates["execution_output"] = patch.ExecutionOutput
+	}
+	if patch.PRURL != "" {
+		updates["pr_url"] = patch.PRURL
+	}
+	if patch.RollbackStatus != "" {
+		updates["rollback_status"] = patch.RollbackStatus
+	}
+
+	tx := s.db.WithContext(ctx).Model(&ApprovalModel{}).
+		Where("id = ? AND status = ? AND version = ?", id, string(fromStatus), expectedVersion).
+		Updates(updates)
+	if tx.Error != nil {
+		return nil, tx.Error
+	}
+	if tx.RowsAffected != 1 {
+		return nil, domain.ErrConflict
+	}
+	return s.GetApprovalByID(ctx, id)
+}
+
+// ExpirePending marks all pending approvals whose expires_at is at or before now as expired.
+func (s *Store) ExpirePendingApprovals(ctx context.Context, now time.Time) (int64, error) {
+	tx := s.db.WithContext(ctx).Model(&ApprovalModel{}).
+		Where("status = ? AND expires_at IS NOT NULL AND expires_at <= ?", string(domain.ApprovalPending), now.UTC()).
+		Updates(map[string]any{
+			"status":     string(domain.ApprovalExpired),
+			"version":    gorm.Expr("version + 1"),
+			"updated_at": now.UTC(),
+		})
+	if tx.Error != nil {
+		return 0, tx.Error
+	}
+	return tx.RowsAffected, nil
+}
+
+func approvalToModel(a *domain.ApprovalRequest) ApprovalModel {
+	var runID *string
+	if a.RunID != "" {
+		v := a.RunID
+		runID = &v
+	}
+	var stepSeq *int
+	if a.StepSeq != 0 {
+		v := a.StepSeq
+		stepSeq = &v
+	}
+	var expiresAt *time.Time
+	if a.ExpiresAt != nil {
+		v := a.ExpiresAt.UTC()
+		expiresAt = &v
+	}
+	return ApprovalModel{
+		ID:                    a.ID,
+		SessionID:             a.SessionID,
+		ClusterID:             a.ClusterID,
+		RunID:                 runID,
+		StepSeq:               stepSeq,
+		Version:               a.Version,
+		Action:                a.Action,
+		Namespace:             a.Namespace,
+		Summary:               a.Summary,
+		RiskLevel:             string(a.RiskLevel),
+		RiskNotes:             a.RiskNotes,
+		ManifestYAML:          a.ManifestYAML,
+		PreviousYAML:          a.PreviousYAML,
+		ProjectedYAML:         a.ProjectedYAML,
+		UnifiedDiff:           a.UnifiedDiff,
+		ValidationNotes:       a.ValidationNotes,
+		Status:                string(a.Status),
+		ReviewerComment:       a.ReviewerComment,
+		ExecutionOutput:       a.ExecutionOutput,
+		TargetKind:            a.TargetKind,
+		TargetName:            a.TargetName,
+		TargetResourceVersion: a.TargetResourceVersion,
+		DeliveryChannel:       a.DeliveryChannel,
+		GitOpsManagedBy:       a.GitOpsManagedBy,
+		PRURL:                 a.PRURL,
+		ExpiresAt:             expiresAt,
+		RollbackStatus:        a.RollbackStatus,
+		CreatedAt:             a.CreatedAt.UTC(),
+		UpdatedAt:             a.UpdatedAt.UTC(),
+	}
+}
+
 func toDomainApproval(m *ApprovalModel) *domain.ApprovalRequest {
+	runID := ""
+	if m.RunID != nil {
+		runID = *m.RunID
+	}
+	stepSeq := 0
+	if m.StepSeq != nil {
+		stepSeq = *m.StepSeq
+	}
+	version := m.Version
+	if version <= 0 {
+		version = 1
+	}
+	var expiresAt *time.Time
+	if m.ExpiresAt != nil {
+		v := *m.ExpiresAt
+		expiresAt = &v
+	}
 	return &domain.ApprovalRequest{
-		ID:              m.ID,
-		SessionID:       m.SessionID,
-		ClusterID:       m.ClusterID,
-		Action:          m.Action,
-		Namespace:       m.Namespace,
-		Summary:         m.Summary,
-		RiskLevel:       domain.RiskLevel(m.RiskLevel),
-		RiskNotes:       m.RiskNotes,
-		ManifestYAML:    m.ManifestYAML,
-		PreviousYAML:    m.PreviousYAML,
-		ProjectedYAML:   m.ProjectedYAML,
-		UnifiedDiff:     m.UnifiedDiff,
-		ValidationNotes: m.ValidationNotes,
-		Status:          domain.ApprovalStatus(m.Status),
-		ReviewerComment: m.ReviewerComment,
-		ExecutionOutput: m.ExecutionOutput,
-		CreatedAt:       m.CreatedAt,
-		UpdatedAt:       m.UpdatedAt,
+		ID:                    m.ID,
+		SessionID:             m.SessionID,
+		ClusterID:             m.ClusterID,
+		RunID:                 runID,
+		StepSeq:               stepSeq,
+		Version:               version,
+		Action:                m.Action,
+		Namespace:             m.Namespace,
+		Summary:               m.Summary,
+		RiskLevel:             domain.RiskLevel(m.RiskLevel),
+		RiskNotes:             m.RiskNotes,
+		ManifestYAML:          m.ManifestYAML,
+		PreviousYAML:          m.PreviousYAML,
+		ProjectedYAML:         m.ProjectedYAML,
+		UnifiedDiff:           m.UnifiedDiff,
+		ValidationNotes:       m.ValidationNotes,
+		Status:                domain.ApprovalStatus(m.Status),
+		ReviewerComment:       m.ReviewerComment,
+		ExecutionOutput:       m.ExecutionOutput,
+		TargetKind:            m.TargetKind,
+		TargetName:            m.TargetName,
+		TargetResourceVersion: m.TargetResourceVersion,
+		DeliveryChannel:       m.DeliveryChannel,
+		GitOpsManagedBy:       m.GitOpsManagedBy,
+		PRURL:                 m.PRURL,
+		ExpiresAt:             expiresAt,
+		RollbackStatus:        m.RollbackStatus,
+		CreatedAt:             m.CreatedAt,
+		UpdatedAt:             m.UpdatedAt,
 	}
 }
 
@@ -359,32 +559,74 @@ func (s *Store) ListRecentAuditLogs(ctx context.Context, limit int) ([]*domain.A
 // Adapter wrappers satisfying domain repository interfaces cleanly.
 
 type ClusterRepo struct{ *Store }
-func (r ClusterRepo) Create(ctx context.Context, c *domain.Cluster) error { return r.CreateCluster(ctx, c) }
-func (r ClusterRepo) GetByID(ctx context.Context, id string) (*domain.Cluster, error) { return r.GetClusterByID(ctx, id) }
+
+func (r ClusterRepo) Create(ctx context.Context, c *domain.Cluster) error {
+	return r.CreateCluster(ctx, c)
+}
+func (r ClusterRepo) GetByID(ctx context.Context, id string) (*domain.Cluster, error) {
+	return r.GetClusterByID(ctx, id)
+}
 func (r ClusterRepo) List(ctx context.Context) ([]*domain.Cluster, error) { return r.ListClusters(ctx) }
-func (r ClusterRepo) Delete(ctx context.Context, id string) error { return r.DeleteCluster(ctx, id) }
+func (r ClusterRepo) Delete(ctx context.Context, id string) error         { return r.DeleteCluster(ctx, id) }
 
 type SessionRepo struct{ *Store }
-func (r SessionRepo) Create(ctx context.Context, s *domain.Session) error { return r.CreateSession(ctx, s) }
-func (r SessionRepo) GetByID(ctx context.Context, id string) (*domain.Session, error) { return r.GetSessionByID(ctx, id) }
+
+func (r SessionRepo) Create(ctx context.Context, s *domain.Session) error {
+	return r.CreateSession(ctx, s)
+}
+func (r SessionRepo) GetByID(ctx context.Context, id string) (*domain.Session, error) {
+	return r.GetSessionByID(ctx, id)
+}
 func (r SessionRepo) List(ctx context.Context) ([]*domain.Session, error) { return r.ListSessions(ctx) }
-func (r SessionRepo) Update(ctx context.Context, s *domain.Session) error { return r.UpdateSession(ctx, s) }
+func (r SessionRepo) Update(ctx context.Context, s *domain.Session) error {
+	return r.UpdateSession(ctx, s)
+}
 func (r SessionRepo) Delete(ctx context.Context, id string) error { return r.DeleteSession(ctx, id) }
 
 type MessageRepo struct{ *Store }
-func (r MessageRepo) Create(ctx context.Context, m *domain.Message) error { return r.CreateMessage(ctx, m) }
-func (r MessageRepo) ListBySession(ctx context.Context, sessionID string) ([]*domain.Message, error) { return r.ListMessagesBySession(ctx, sessionID) }
+
+func (r MessageRepo) Create(ctx context.Context, m *domain.Message) error {
+	return r.CreateMessage(ctx, m)
+}
+func (r MessageRepo) ListBySession(ctx context.Context, sessionID string) ([]*domain.Message, error) {
+	return r.ListMessagesBySession(ctx, sessionID)
+}
 
 type ApprovalRepo struct{ *Store }
-func (r ApprovalRepo) Create(ctx context.Context, a *domain.ApprovalRequest) error { return r.CreateApproval(ctx, a) }
-func (r ApprovalRepo) GetByID(ctx context.Context, id string) (*domain.ApprovalRequest, error) { return r.GetApprovalByID(ctx, id) }
-func (r ApprovalRepo) ListBySession(ctx context.Context, sessionID string) ([]*domain.ApprovalRequest, error) { return r.ListApprovalsBySession(ctx, sessionID) }
-func (r ApprovalRepo) ListPending(ctx context.Context) ([]*domain.ApprovalRequest, error) { return r.ListPendingApprovals(ctx) }
+
+func (r ApprovalRepo) Create(ctx context.Context, a *domain.ApprovalRequest) error {
+	return r.CreateApproval(ctx, a)
+}
+func (r ApprovalRepo) GetByID(ctx context.Context, id string) (*domain.ApprovalRequest, error) {
+	return r.GetApprovalByID(ctx, id)
+}
+func (r ApprovalRepo) ListBySession(ctx context.Context, sessionID string) ([]*domain.ApprovalRequest, error) {
+	return r.ListApprovalsBySession(ctx, sessionID)
+}
+func (r ApprovalRepo) ListPending(ctx context.Context) ([]*domain.ApprovalRequest, error) {
+	return r.ListPendingApprovals(ctx)
+}
 func (r ApprovalRepo) ClaimPending(ctx context.Context, id string, nextStatus domain.ApprovalStatus, comment string) (bool, error) {
 	return r.ClaimPendingApproval(ctx, id, nextStatus, comment)
 }
-func (r ApprovalRepo) Update(ctx context.Context, a *domain.ApprovalRequest) error { return r.UpdateApproval(ctx, a) }
+func (r ApprovalRepo) Update(ctx context.Context, a *domain.ApprovalRequest) error {
+	return r.UpdateApproval(ctx, a)
+}
+func (r ApprovalRepo) UpsertByRunStep(ctx context.Context, req *domain.ApprovalRequest) (*domain.ApprovalRequest, error) {
+	return r.UpsertApprovalByRunStep(ctx, req)
+}
+func (r ApprovalRepo) TransitionStatusCAS(ctx context.Context, id string, expectedVersion int, fromStatus, toStatus domain.ApprovalStatus, patch domain.ApprovalTransitionPatch) (*domain.ApprovalRequest, error) {
+	return r.TransitionApprovalStatusCAS(ctx, id, expectedVersion, fromStatus, toStatus, patch)
+}
+func (r ApprovalRepo) ExpirePending(ctx context.Context, now time.Time) (int64, error) {
+	return r.ExpirePendingApprovals(ctx, now)
+}
 
 type AuditRepo struct{ *Store }
-func (r AuditRepo) Create(ctx context.Context, l *domain.AuditLog) error { return r.CreateAuditLog(ctx, l) }
-func (r AuditRepo) ListRecent(ctx context.Context, limit int) ([]*domain.AuditLog, error) { return r.ListRecentAuditLogs(ctx, limit) }
+
+func (r AuditRepo) Create(ctx context.Context, l *domain.AuditLog) error {
+	return r.CreateAuditLog(ctx, l)
+}
+func (r AuditRepo) ListRecent(ctx context.Context, limit int) ([]*domain.AuditLog, error) {
+	return r.ListRecentAuditLogs(ctx, limit)
+}

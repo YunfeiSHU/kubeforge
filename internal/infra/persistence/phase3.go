@@ -10,14 +10,17 @@ import (
 
 func (s *Store) CreateKnowledgeDoc(ctx context.Context, d *domain.KnowledgeDoc) error {
 	m := KnowledgeDocModel{
-		ID:            d.ID,
-		Title:         d.Title,
-		Category:      d.Category,
-		Tags:          d.Tags,
-		Content:       d.Content,
-		EmbeddingJSON: d.EmbeddingJSON,
-		CreatedAt:     d.CreatedAt,
-		UpdatedAt:     d.UpdatedAt,
+		ID:              d.ID,
+		Title:           d.Title,
+		Category:        d.Category,
+		Tags:            d.Tags,
+		Content:         d.Content,
+		SymptomPatterns: d.SymptomPatterns,
+		Scope:           d.Scope,
+		ExclusionRules:  d.ExclusionRules,
+		EmbeddingJSON:   d.EmbeddingJSON,
+		CreatedAt:       d.CreatedAt,
+		UpdatedAt:       d.UpdatedAt,
 	}
 	return s.db.WithContext(ctx).Create(&m).Error
 }
@@ -30,14 +33,17 @@ func (s *Store) ListKnowledgeDocs(ctx context.Context) ([]*domain.KnowledgeDoc, 
 	out := make([]*domain.KnowledgeDoc, 0, len(models))
 	for i := range models {
 		out = append(out, &domain.KnowledgeDoc{
-			ID:            models[i].ID,
-			Title:         models[i].Title,
-			Category:      models[i].Category,
-			Tags:          models[i].Tags,
-			Content:       models[i].Content,
-			EmbeddingJSON: models[i].EmbeddingJSON,
-			CreatedAt:     models[i].CreatedAt,
-			UpdatedAt:     models[i].UpdatedAt,
+			ID:              models[i].ID,
+			Title:           models[i].Title,
+			Category:        models[i].Category,
+			Tags:            models[i].Tags,
+			Content:         models[i].Content,
+			SymptomPatterns: models[i].SymptomPatterns,
+			Scope:           models[i].Scope,
+			ExclusionRules:  models[i].ExclusionRules,
+			EmbeddingJSON:   models[i].EmbeddingJSON,
+			CreatedAt:       models[i].CreatedAt,
+			UpdatedAt:       models[i].UpdatedAt,
 		})
 	}
 	return out, nil

@@ -7,14 +7,17 @@ import (
 
 // KnowledgeDoc stores team K8s engineering standards, incident runbooks, and compliance guidelines for RAG.
 type KnowledgeDoc struct {
-	ID            string    `json:"id"`
-	Title         string    `json:"title"`
-	Category      string    `json:"category"` // "manifest" | "incident" | "security" | "operator"
-	Tags          string    `json:"tags"`
-	Content       string    `json:"content"`
-	EmbeddingJSON string    `json:"-"` // Optional JSON-serialized dense vector embedding
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID              string    `json:"id"`
+	Title           string    `json:"title"`
+	Category        string    `json:"category"` // "manifest" | "incident" | "security" | "operator"
+	Tags            string    `json:"tags"`
+	Content         string    `json:"content"`
+	SymptomPatterns string    `json:"symptom_patterns,omitempty"`
+	Scope           string    `json:"scope,omitempty"`
+	ExclusionRules  string    `json:"exclusion_rules,omitempty"`
+	EmbeddingJSON   string    `json:"-"` // Optional JSON-serialized dense vector embedding
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 // KnowledgeHit represents a ranked RAG retrieval snippet injected into Agent prompts.
