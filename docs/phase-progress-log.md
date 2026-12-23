@@ -13,9 +13,9 @@
 | **Phase 1A** | 仓库安全瘦身（剥离 Operator/Sandbox/Helm，保留 GitOps） | ✅ Done | `6614646` | `go build` & `go test -count=1 ./...` 11/11 包全绿 |
 | **Phase 1B** | 单库底座升级（Runs/Events/CheckPointStore/Spans/CAS Approval） | ✅ Done | `b02d46c` | `-race` 6 组并发/幂等单测 + 全库 12/12 包全绿 |
 | **Phase 2A** | 引入 CloudWeGo Eino、LLM 适配与 7 节点 StateGraph 核心编排 | ✅ Done | `1774569` | `-race` 14 组 Eino 图/中断恢复/熔断单测 + 全库 12/12 包全绿 |
-| **Phase 2B** | Interrupt/Resume 审批闭环、集群 RV 漂移校验、GitOps 双轨与 PostFixVerifier | ✅ Done | `feat(phase-2b)` | `-race` K8s 稳态/GitOps + HTTP 并发审批/SSE 回放全绿 + 全库 12/12 包全绿 |
-| **Phase 3** | KV Cache Static Prefix + 三阶梯上下文压缩 + 变更溯源工具 + Runbook 混合检索 | 🔄 In Progress | — | — |
-| **Phase 4** | MCP Client（`eino-ext`）+ OTel GenAI Callback 可观测 + 三栏前端收敛 | ⏳ Pending | — | — |
+| **Phase 2B** | Interrupt/Resume 审批闭环、集群 RV 漂移校验、GitOps 双轨与 PostFixVerifier | ✅ Done | `d05bb31` | `-race` K8s 稳态/GitOps + HTTP 并发审批/SSE 回放全绿 + 全库 12/12 包全绿 |
+| **Phase 3** | KV Cache Static Prefix + 三阶梯上下文压缩 + 变更溯源工具 + Runbook 混合检索 | ✅ Done | `feat(phase-3)` | `-race` 上下文三阶梯 + Revision Diff + 6 类 Runbook Top-1 100% 命中 |
+| **Phase 4** | MCP Client（`eino-ext`）+ OTel GenAI Callback 可观测 + 三栏前端收敛 | 🔄 In Progress | — | — |
 | **Phase 5** | Kind 6 场景故障注入评测基准（`Pass@1 / Pass^3` + LLM-as-a-Judge） | ⏳ Pending | — | — |
 
 ---
@@ -84,3 +84,16 @@
   - 清理临时 `.gocache/`，核查边界无越界改动（`web/`、`docs/`、`internal/infra/gitops/` 完好）。
   - 实测命令：`go test -race -count=1 -v -timeout 90s ./internal/infra/k8sclient/... ./internal/interfaces/http/...` && `go build ./...` && `go test -count=1 ./...`
   - 结果：`TestDetectGitOpsOwner`、`TestStripNoisyManifestFields`、`TestVerifyWorkloadSteadyStateSuccess`、`TestVerifyWorkloadSteadyStateFailsOnRestartCountIncrease`、`TestIncidentRunInFlightDeduplication`、`TestIncidentRunStreamLastEventIDReplay`、`TestIncidentInterruptConcurrentApproveOnlyOneWinsAndResumes`、`TestIncidentApprovalRollbackWritesStatusAndAudit` 及全库 12/12 包全绿。
+
+---
+
+## Phase 3：KV Cache Static Prefix 守卫、三阶梯上下文压缩、变更溯源与结构化 Runbook 检索
+- **时间**：2026-12-23
+- **执行者**：DS Worker（`sessionId=98cf2a7f-0587-4f3a-b428-6891dc8a68bb`, `taskKey=PHASE-3-CONTEXT-ROLLOUT-RUNBOOK`, `effort=high`，经主控 1 次纠偏推进 + 2 处 1 行编译收尾）+ 主控白盒验收与提交
+- **核心动作**：
+  - 新增 `internal/agent/context_manager.go` 及 `context_manager_test.go` 并接入 `incident_graph.go`：实现 `ComputeStaticPrefixHash` 冻结守卫、Tier 1（YAML 瘦身 + >4KB 日志头尾与报错行智能裁剪 + `OffloadedBlobs` 索引）、Tier 2（保留最近 2 轮完整工具输出的 Tool Result Clearing）、Tier 3（超 60% 预算触发 Epoch 兜底摘要）。
+  - 新增 `internal/infra/k8sclient/rollout_history.go` 及 `rollout_history_test.go`：实现 `RolloutHistoryWithDiff`（提取 Deployment 关联 ReplicaSets 并计算新旧 Revision PodTemplateSpec Unified Diff）与 `CheckNodeHealth`；在 `internal/tools/builtin.go` 注册 `k8s_rollout_history`、`k8s_check_node_health`、`runbook_search` 并同步至 `incident_adapters.go`。
+  - 升级 `internal/infra/rag/retriever.go` 与 `retriever_test.go`：预置 6 份结构化 K8s 故障排障 Runbook（含 `SymptomPatterns`、`Scope`、`ExclusionRules`），强化症状词高权重混合召回。
+- **主控白盒验收**：
+  - 实测命令：`go test -race -count=1 -v -timeout 90s ./internal/agent/... ./internal/infra/k8sclient/... ./internal/infra/rag/...` && `go build ./...` && `go test -count=1 ./...`
+  - 结果：`TestStaticPrefixHashConstantAcrossFiveRounds`、`TestTier1SmartTrimLogAndOffloadBlob`、`TestTier2ToolResultClearingKeepsRecentTwoRounds`、`TestTier3EpochCompactionOverSixtyPercentBudget`、`TestRolloutHistoryWithDiffProducesRevisionDiff`、`TestCheckNodeHealthDetectsMemoryPressureNode`、`TestStructuredIncidentRunbookTop1Recall`（6/6 场景 Top-1 命中率 100%）+ `-race` + 全库 12/12 包全绿。

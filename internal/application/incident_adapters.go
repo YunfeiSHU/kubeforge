@@ -168,6 +168,25 @@ func (a *IncidentRuntimeAdapter) ListTools() []tools.Spec {
 			seen[spec.Name] = struct{}{}
 			out = append(out, spec)
 		}
+		// Ensure the incident runner always sees the dedicated runbook retrieval entrypoint
+		// even when the registry only registered the legacy knowledge_search tool.
+		if _, hasRunbookSearch := seen["runbook_search"]; !hasRunbookSearch {
+			if tool, ok := a.registry.Get("knowledge_search"); ok && tool.RiskLevel() == domain.RiskL0ReadOnly {
+				seen["runbook_search"] = struct{}{}
+				out = append(out, tools.Spec{
+					Name:        "runbook_search",
+					Description: "Search structured Kubernetes incident troubleshooting runbooks (Scope, ExclusionRules, evidence steps) by symptom or error code.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"query":   map[string]any{"type": "string", "description": "Symptom, error code, or troubleshooting keywords"},
+							"symptom": map[string]any{"type": "string", "description": "Optional alias for query"},
+							"top_k":   map[string]any{"type": "integer", "description": "Max runbooks to return (default 3)"},
+						},
+					},
+				})
+			}
+		}
 	}
 	if _, exists := seen[agent.ToolProposeRemediation]; !exists {
 		out = append(out, tools.Spec{
@@ -200,6 +219,10 @@ func (a *IncidentRuntimeAdapter) Execute(ctx context.Context, in agent.IncidentR
 		return "", fmt.Errorf("tool registry not configured")
 	}
 	tool, ok := a.registry.Get(toolName)
+	if !ok && toolName == "runbook_search" {
+		// Compatibility alias when only the legacy knowledge_search tool is registered.
+		tool, ok = a.registry.Get("knowledge_search")
+	}
 	if !ok {
 		return "", fmt.Errorf("%w: tool %q is not registered", domain.ErrNotFound, toolName)
 	}

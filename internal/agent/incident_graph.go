@@ -59,8 +59,9 @@ const (
 
 // IncidentRunner is the facade that compiles and executes the 7-node Eino StateGraph.
 type IncidentRunner struct {
-	deps   IncidentDeps
-	runner compose.Runnable[IncidentRunInput, IncidentRunOutput]
+	deps    IncidentDeps
+	ctxMgr  *ContextManager
+	runner  compose.Runnable[IncidentRunInput, IncidentRunOutput]
 }
 
 // NewIncidentRunner compiles the 7-node StateGraph backed by the given checkpoint store.
@@ -88,7 +89,10 @@ func NewIncidentRunner(deps IncidentDeps, store compose.CheckPointStore) (*Incid
 	}
 	deps.Config = deps.Config.withDefaults()
 
-	r := &IncidentRunner{deps: deps}
+	r := &IncidentRunner{
+		deps:   deps,
+		ctxMgr: NewContextManagerWithPrompt(deps.ContextBudget, incidentStaticSystemPrompt),
+	}
 	g := compose.NewGraph[IncidentRunInput, IncidentRunOutput](
 		compose.WithGenLocalState(func(ctx context.Context) *IncidentState {
 			return &IncidentState{}
@@ -316,10 +320,11 @@ func (r *IncidentRunner) nodePreflight(ctx context.Context, in IncidentRunInput)
 	frozen := make([]tools.Spec, len(specs))
 	copy(frozen, specs)
 	sort.SliceStable(frozen, func(i, j int) bool { return frozen[i].Name < frozen[j].Name })
-	digest, err := computeStaticPrefixDigest(frozen)
+	toolInfos, err := llm.ToolInfosFromToolSpecs(frozen)
 	if err != nil {
-		return IncidentRunOutput{}, err
+		return IncidentRunOutput{}, fmt.Errorf("build static tool schema: %w", err)
 	}
+	digest := r.ctxMgr.SetStaticPrefix(incidentStaticSystemPrompt, toolInfos)
 	now := time.Now()
 	err = compose.ProcessState[*IncidentState](ctx, func(ctx context.Context, s *IncidentState) error {
 		s.RunID = in.RunID
@@ -422,11 +427,22 @@ func (r *IncidentRunner) nodeContextAssemble(ctx context.Context, _ IncidentRunO
 			sort.SliceStable(frozen, func(i, j int) bool { return frozen[i].Name < frozen[j].Name })
 			s.ToolSpecs = frozen
 		}
-		digest, err := computeStaticPrefixDigest(s.ToolSpecs)
+		toolInfos, err := llm.ToolInfosFromToolSpecs(s.ToolSpecs)
 		if err != nil {
 			return err
 		}
-		s.StaticPrefixDigest = digest
+		digest, err := r.ctxMgr.VerifyStaticPrefix(incidentStaticSystemPrompt, toolInfos, s.L1WrapUp)
+		if err != nil {
+			return err
+		}
+		if s.StaticPrefixDigest != "" && !s.L1WrapUp && digest != s.StaticPrefixDigest {
+			return fmt.Errorf("KV_CACHE_PREFIX_DRIFT: static prefix hash changed from %s to %s", s.StaticPrefixDigest, digest)
+		}
+		if !s.L1WrapUp {
+			s.StaticPrefixDigest = digest
+		}
+		// Tier 2 (tool result clearing) + Tier 3 (epoch fallback summary) before LLM assembly.
+		r.ctxMgr.PrepareContext(s)
 		_ = assembleLLMMessages(s)
 		s.NextRoute = NodeLLMPlanner
 		return nil
@@ -474,6 +490,9 @@ func (r *IncidentRunner) nodeLLMPlanner(ctx context.Context, _ IncidentRunOutput
 
 	toolInfos, err := llm.ToolInfosFromToolSpecs(toolSpecs)
 	if err != nil {
+		return IncidentRunOutput{}, err
+	}
+	if _, err := r.ctxMgr.VerifyStaticPrefix(incidentStaticSystemPrompt, toolInfos, false); err != nil {
 		return IncidentRunOutput{}, err
 	}
 	modelWithTools, err := r.deps.ChatModel.WithTools(toolInfos)
@@ -556,6 +575,10 @@ func (r *IncidentRunner) nodeLLMPlanner(ctx context.Context, _ IncidentRunOutput
 func (r *IncidentRunner) runGracefulWrapUp(ctx context.Context) (IncidentRunOutput, error) {
 	var msgs []*schema.Message
 	var runID string
+	// L1 wrap-up is the ONLY point where removing all tool bindings is permitted.
+	if _, err := r.ctxMgr.VerifyStaticPrefix(incidentStaticSystemPrompt, nil, true); err != nil {
+		return IncidentRunOutput{}, err
+	}
 	err := compose.ProcessState[*IncidentState](ctx, func(ctx context.Context, s *IncidentState) error {
 		s.L1WrapUp = true
 		runID = s.RunID
@@ -735,11 +758,19 @@ func (r *IncidentRunner) nodeReadOnlyTools(ctx context.Context, _ IncidentRunOut
 				return IncidentRunOutput{}, err
 			}
 		}
+		if err := compose.ProcessState[*IncidentState](ctx, func(ctx context.Context, s *IncidentState) error {
+			sanitized, _ := r.ctxMgr.SanitizeToolResult(s, toolName, result)
+			result = sanitized
+			return nil
+		}); err != nil {
+			return IncidentRunOutput{}, err
+		}
 		r.emit(ctx, runID, "tool_result", map[string]any{
-			"tool_name":    toolName,
-			"tool_call_id": tc.ID,
-			"timed_out":    timedOut,
-			"result":       result,
+			"tool_name":     toolName,
+			"tool_call_id":  tc.ID,
+			"timed_out":     timedOut,
+			"result":        result,
+			"tier1_slimmed": true,
 		})
 		if err := appendToolMessage(ctx, tc.ID, toolName, result); err != nil {
 			return IncidentRunOutput{}, err

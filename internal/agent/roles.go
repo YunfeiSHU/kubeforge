@@ -94,9 +94,12 @@ func clusterInspectorProfile() RoleProfile {
 			"k8s_list_resources":    true,
 			"k8s_get_resource":      true,
 			"k8s_get_pod_logs":      true,
+			"k8s_rollout_history":   true,
+			"k8s_check_node_health": true,
 			"manifest_validate":     true,
 			"manifest_dry_run_diff": true,
 			"knowledge_search":      true,
+			"runbook_search":        true,
 		},
 		SystemNote: `Active Specialist: ClusterInspector (Read-Only Kubernetes Diagnostic Agent).
 Strictly read-only mode: you do NOT have L2 apply-proposal tools. Focus on inspecting cluster overview, workload status, warning events, resource YAML, and pod logs (including previous=true for CrashLoopBackOff) to pinpoint root causes (RBAC, probes, OOM, ImagePull, service selector mismatch, rollout regressions).
@@ -113,10 +116,13 @@ func manifestEngineerProfile() RoleProfile {
 			"k8s_list_resources":    true,
 			"k8s_get_resource":      true,
 			"k8s_get_pod_logs":      true,
+			"k8s_rollout_history":   true,
+			"k8s_check_node_health": true,
 			"manifest_validate":     true,
 			"manifest_dry_run_diff": true,
 			"k8s_propose_apply":     true,
 			"knowledge_search":      true,
+			"runbook_search":        true,
 		},
 		SystemNote: `Active Specialist: ManifestEngineer (Kubernetes Manifest Diagnostics & Compliant Remediation Agent).
 Focus on turning incident evidence into minimal, production-hardened YAML fixes: validate with 'manifest_validate', preview with 'manifest_dry_run_diff', and propose cluster changes via 'k8s_propose_apply' (L2 approval gate).`,

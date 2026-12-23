@@ -128,4 +128,6 @@ type IncidentDeps struct {
 	Approvals   domain.ApprovalRepository
 	Events      RunEventSink
 	Config      CircuitBreakerConfig
+	// ContextBudget optionally overrides the default Tier 1/2/3 context compaction thresholds.
+	ContextBudget ContextBudgetConfig
 }

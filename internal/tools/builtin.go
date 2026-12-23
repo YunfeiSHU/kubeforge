@@ -58,6 +58,8 @@ func RegisterBuiltinsWithAllDeps(
 	reg.Register(&listResourcesTool{k8sMgr: k8sMgr, clusterRepo: clusterRepo})
 	reg.Register(&getResourceTool{k8sMgr: k8sMgr, clusterRepo: clusterRepo})
 	reg.Register(&getPodLogsTool{k8sMgr: k8sMgr, clusterRepo: clusterRepo})
+	reg.Register(&rolloutHistoryTool{k8sMgr: k8sMgr, clusterRepo: clusterRepo})
+	reg.Register(&checkNodeHealthTool{k8sMgr: k8sMgr, clusterRepo: clusterRepo})
 	reg.Register(&validateManifestTool{policyRepo: policyRepo})
 	reg.Register(&dryRunDiffTool{k8sMgr: k8sMgr, clusterRepo: clusterRepo, policyRepo: policyRepo})
 	reg.Register(&proposeApplyTool{
@@ -69,6 +71,7 @@ func RegisterBuiltinsWithAllDeps(
 	})
 	if retriever != nil {
 		reg.Register(&knowledgeSearchTool{retriever: retriever})
+		reg.Register(&runbookSearchTool{retriever: retriever})
 	}
 }
 
@@ -302,6 +305,108 @@ func (t *getPodLogsTool) Execute(ctx context.Context, ec *ExecContext, argsJSON 
 		return "No Kubernetes cluster is attached to this session.", nil
 	}
 	return t.k8sMgr.GetPodLogs(ctx, cluster, args.Namespace, args.PodName, args.Container, args.TailLines, args.Previous, args.SinceSeconds)
+}
+
+// --- L0: k8s_rollout_history (Change provenance: ReplicaSet revision diff) ---
+
+type rolloutHistoryTool struct {
+	k8sMgr      *k8sclient.Manager
+	clusterRepo domain.ClusterRepository
+}
+
+func (t *rolloutHistoryTool) Name() string                { return "k8s_rollout_history" }
+func (t *rolloutHistoryTool) RiskLevel() domain.RiskLevel { return domain.RiskL0ReadOnly }
+func (t *rolloutHistoryTool) Description() string {
+	return "Inspect a Deployment's ReplicaSet revision history (revision, image, replicas, createdAt) and compute the Unified Diff of the PodTemplateSpec between the latest revision and the previous revision for change provenance."
+}
+func (t *rolloutHistoryTool) ParametersSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"deployment_name": map[string]any{"type": "string", "description": "Target Deployment name"},
+			"name":            map[string]any{"type": "string", "description": "Alias for deployment_name"},
+			"namespace":       map[string]any{"type": "string"},
+			"cluster_id":      map[string]any{"type": "string", "description": "Optional registered cluster ID or name"},
+		},
+		"required": []string{"deployment_name"},
+	}
+}
+func (t *rolloutHistoryTool) Execute(ctx context.Context, ec *ExecContext, argsJSON string) (string, error) {
+	args, err := unmarshalArgs[struct {
+		DeploymentName string `json:"deployment_name"`
+		Name           string `json:"name"`
+		Namespace      string `json:"namespace"`
+		ClusterID      string `json:"cluster_id"`
+	}](argsJSON)
+	if err != nil {
+		return "", err
+	}
+	name := strings.TrimSpace(args.DeploymentName)
+	if name == "" {
+		name = strings.TrimSpace(args.Name)
+	}
+	if name == "" {
+		return "", fmt.Errorf("%w: deployment_name is required", domain.ErrInvalidInput)
+	}
+	cluster, err := resolveTargetCluster(ctx, ec, t.clusterRepo, args.ClusterID)
+	if err != nil {
+		return "", err
+	}
+	if cluster == nil {
+		return "No Kubernetes cluster is attached to this session.", nil
+	}
+	ns := strings.TrimSpace(args.Namespace)
+	if ns == "" && ec != nil {
+		ns = strings.TrimSpace(ec.DefaultNamespace)
+	}
+	if ns == "" && cluster.Namespace != "" {
+		ns = cluster.Namespace
+	}
+	if ns == "" {
+		ns = "default"
+	}
+	res, err := t.k8sMgr.RolloutHistoryWithDiff(ctx, cluster, ns, name)
+	if err != nil {
+		return "", err
+	}
+	return res.Format(), nil
+}
+
+// --- L0: k8s_check_node_health ---
+
+type checkNodeHealthTool struct {
+	k8sMgr      *k8sclient.Manager
+	clusterRepo domain.ClusterRepository
+}
+
+func (t *checkNodeHealthTool) Name() string                { return "k8s_check_node_health" }
+func (t *checkNodeHealthTool) RiskLevel() domain.RiskLevel { return domain.RiskL0ReadOnly }
+func (t *checkNodeHealthTool) Description() string {
+	return "Scan all cluster Nodes for Ready, MemoryPressure, DiskPressure, PIDPressure conditions and scheduling taints, summarizing healthy and abnormal nodes."
+}
+func (t *checkNodeHealthTool) ParametersSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"cluster_id": map[string]any{"type": "string", "description": "Optional registered cluster ID or name"},
+		},
+	}
+}
+func (t *checkNodeHealthTool) Execute(ctx context.Context, ec *ExecContext, argsJSON string) (string, error) {
+	args, err := unmarshalArgs[struct {
+		ClusterID string `json:"cluster_id"`
+	}](argsJSON)
+	if err != nil {
+		return "", err
+	}
+	cluster, err := resolveTargetCluster(ctx, ec, t.clusterRepo, args.ClusterID)
+	if err != nil {
+		return "", err
+	}
+	if cluster == nil {
+		return "No Kubernetes cluster is attached to this session.", nil
+	}
+	return t.k8sMgr.CheckNodeHealth(ctx, cluster)
 }
 
 // --- L0: manifest_validate ---
@@ -569,6 +674,54 @@ func (t *knowledgeSearchTool) Execute(ctx context.Context, _ *ExecContext, argsJ
 	}
 	if len(hits) == 0 {
 		return "No matching internal knowledge documents found.", nil
+	}
+	b, _ := json.MarshalIndent(hits, "", "  ")
+	return string(b), nil
+}
+
+// --- L0: runbook_search (structured incident runbook hybrid retrieval entrypoint) ---
+
+type runbookSearchTool struct {
+	retriever *rag.Retriever
+}
+
+func (t *runbookSearchTool) Name() string                { return "runbook_search" }
+func (t *runbookSearchTool) RiskLevel() domain.RiskLevel { return domain.RiskL0ReadOnly }
+func (t *runbookSearchTool) Description() string {
+	return "Search structured Kubernetes incident troubleshooting runbooks by symptom or error code (CrashLoopBackOff, OOMKilled/ExitCode 137, ImagePullBackOff, Probe failure, empty Service Endpoints, RBAC 403 Forbidden). Returns guidance including Scope and ExclusionRules."
+}
+func (t *runbookSearchTool) ParametersSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"query":   map[string]any{"type": "string", "description": "Symptom, error code, or troubleshooting keywords"},
+			"symptom": map[string]any{"type": "string", "description": "Optional alias for query when describing a symptom"},
+			"top_k":   map[string]any{"type": "integer", "description": "Max runbooks to return (default 3)"},
+		},
+	}
+}
+func (t *runbookSearchTool) Execute(ctx context.Context, _ *ExecContext, argsJSON string) (string, error) {
+	args, err := unmarshalArgs[struct {
+		Query   string `json:"query"`
+		Symptom string `json:"symptom"`
+		TopK    int    `json:"top_k"`
+	}](argsJSON)
+	if err != nil {
+		return "", err
+	}
+	query := strings.TrimSpace(args.Query)
+	if query == "" {
+		query = strings.TrimSpace(args.Symptom)
+	}
+	if query == "" {
+		return "", fmt.Errorf("%w: query or symptom is required", domain.ErrInvalidInput)
+	}
+	hits, err := t.retriever.Search(ctx, query, args.TopK)
+	if err != nil {
+		return "", err
+	}
+	if len(hits) == 0 {
+		return "No matching incident runbooks found.", nil
 	}
 	b, _ := json.MarshalIndent(hits, "", "  ")
 	return string(b), nil
