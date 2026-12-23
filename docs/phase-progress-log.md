@@ -11,9 +11,9 @@
 | :--- | :--- | :---: | :--- | :--- |
 | **Phase 0** | Git 基线建仓、备份标签与设计 RFC 落盘 | ✅ Done | `archive/pre-eino-platform` | 基线 `go test ./...` 全绿 |
 | **Phase 1A** | 仓库安全瘦身（剥离 Operator/Sandbox/Helm，保留 GitOps） | ✅ Done | `6614646` | `go build` & `go test -count=1 ./...` 11/11 包全绿 |
-| **Phase 1B** | 单库底座升级（Runs/Events/CheckPointStore/Spans/CAS Approval） | ✅ Done | `feat(phase-1b)` | `-race` 6 组并发/幂等单测 + 全库 12/12 包全绿 |
-| **Phase 2A** | 引入 CloudWeGo Eino、LLM 适配与 7 节点 StateGraph 核心编排 | 🔄 In Progress | — | — |
-| **Phase 2B** | Interrupt/Resume 审批闭环、集群 RV 漂移校验、GitOps 双轨与 PostFixVerifier | ⏳ Pending | — | — |
+| **Phase 1B** | 单库底座升级（Runs/Events/CheckPointStore/Spans/CAS Approval） | ✅ Done | `b02d46c` | `-race` 6 组并发/幂等单测 + 全库 12/12 包全绿 |
+| **Phase 2A** | 引入 CloudWeGo Eino、LLM 适配与 7 节点 StateGraph 核心编排 | ✅ Done | `feat(phase-2a)` | `-race` 14 组 Eino 图/中断恢复/熔断单测 + 全库 12/12 包全绿 |
+| **Phase 2B** | Interrupt/Resume 审批闭环、集群 RV 漂移校验、GitOps 双轨与 PostFixVerifier | 🔄 In Progress | — | — |
 | **Phase 3** | KV Cache Static Prefix + 三阶梯上下文压缩 + 变更溯源工具 + Runbook 混合检索 | ⏳ Pending | — | — |
 | **Phase 4** | MCP Client（`eino-ext`）+ OTel GenAI Callback 可观测 + 三栏前端收敛 | ⏳ Pending | — | — |
 | **Phase 5** | Kind 6 场景故障注入评测基准（`Pass@1 / Pass^3` + LLM-as-a-Judge） | ⏳ Pending | — | — |
@@ -55,3 +55,17 @@
   - 边界审查：`git status --short` 确认仅触碰 `internal/domain/` 与 `internal/infra/persistence/`。
   - 实测命令：`go test -race -count=1 -v ./internal/infra/persistence/...` && `go build ./...` && `go test -count=1 ./...`
   - 结果：`TestApprovalStatusCASConcurrentRace`（10 协程并发 CAS 仅 1 胜出）、`TestApprovalUpsertIdempotencyAndExpiry`、`TestInFlightRunDeduplication`、`TestRunEventReplayAfterLastEventID`、`TestSQLCheckPointStore`、`TestTraceSpanTreeAndStructuredRunbook` 全绿；全库 12/12 包全绿。
+
+---
+
+## Phase 2A：CloudWeGo Eino 7 节点 StateGraph 核心编排与三层熔断
+- **时间**：2026-12-23
+- **执行者**：DS Worker（`sessionId=bbf5f6bf-91ce-4e70-887a-6890f0745540`, `taskKey=PHASE-2A-EINO-GRAPH`, `effort=high`，270k 触发主控浓缩止损接管验收）+ 主控白盒验收与提交
+- **核心动作**：
+  - 引入 `github.com/cloudwego/eino v0.9.24`。
+  - 升级 `internal/infra/llm/client.go` 解析 OpenAI `prompt_tokens_details.cached_tokens` 与 DeepSeek `prompt_cache_hit_tokens`；新增 `eino_adapter.go` 将 `Provider` 适配为 Eino `model.ToolCallingChatModel`。
+  - 新增 `internal/agent/incident_state.go`（纯可序列化 State + `schema.RegisterName`）、`incident_deps.go`、`incident_graph.go`（7 节点 `compose.StateGraph` + `WithGenLocalState` + `WithCheckPointStore` + `StatefulInterrupt`/`ResumeWithData` + 三层熔断 + 静态前缀冻结）、`incident_graph_test.go`。
+- **主控白盒验收**：
+  - 结构审查：确认 7 节点真实 Eino Graph 拓扑（`preflight` / `context_assemble` / `llm_planner` / `readonly_tools` / `policy_gate` / `resume_exec` / `postfix_verify`），Static System Prompt 零动态变量。
+  - 实测命令：`go test -race -count=1 ./internal/infra/llm/... ./internal/agent/...` && `go build ./...` && `go test -count=1 ./...`
+  - 结果：14 组核心单测（含跨实例重启恢复、审批拒绝自愈、RV 漂移中止、GitOps 双轨、三层熔断、策略违规自愈、回滚快照、Rollout Undo）+ `-race` + 全库 12/12 包全绿。

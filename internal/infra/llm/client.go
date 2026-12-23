@@ -44,6 +44,35 @@ type Usage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	TotalTokens      int `json:"total_tokens"`
+	CachedTokens     int `json:"cached_tokens,omitempty"`
+}
+
+// UnmarshalJSON accepts both OpenAI-compatible prompt_tokens_details.cached_tokens
+// and DeepSeek's prompt_cache_hit_tokens usage fields.
+func (u *Usage) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		PromptTokens         int `json:"prompt_tokens"`
+		CompletionTokens     int `json:"completion_tokens"`
+		TotalTokens          int `json:"total_tokens"`
+		CachedTokens         int `json:"cached_tokens"`
+		PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
+		PromptTokensDetails  *struct {
+			CachedTokens int `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	u.PromptTokens = raw.PromptTokens
+	u.CompletionTokens = raw.CompletionTokens
+	u.TotalTokens = raw.TotalTokens
+	u.CachedTokens = raw.CachedTokens
+	if raw.PromptTokensDetails != nil && raw.PromptTokensDetails.CachedTokens > 0 {
+		u.CachedTokens = raw.PromptTokensDetails.CachedTokens
+	} else if raw.PromptCacheHitTokens > 0 {
+		u.CachedTokens = raw.PromptCacheHitTokens
+	}
+	return nil
 }
 
 type ChatResponse struct {
@@ -182,7 +211,7 @@ func (c *OpenAICompatClient) ChatStream(ctx context.Context, req ChatRequest, on
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			continue
 		}
-		if chunk.Usage != nil && chunk.Usage.TotalTokens > 0 {
+		if chunk.Usage != nil && (chunk.Usage.TotalTokens > 0 || chunk.Usage.PromptTokens > 0 || chunk.Usage.CompletionTokens > 0) {
 			usage = *chunk.Usage
 		}
 		if len(chunk.Choices) == 0 {
