@@ -1,0 +1,1160 @@
+{
+  "revision": "1c3efc17ae7a7bfba7d105af63ee210097789934",
+  "dirty": false,
+  "mode": "kind-v2",
+  "run_at": "2026-12-24T14:19:01.7704153Z",
+  "scenarios_dir": "evals/scenarios",
+  "repeat": 3,
+  "k": 3,
+  "stats": {
+    "k": 3,
+    "scenario_count": 6,
+    "total_trials": 18,
+    "passed_trials": 18,
+    "pass_at_1": 1,
+    "pass_at_k": 1,
+    "pass_k": 1,
+    "approval_trigger_rate": 1,
+    "avg_steps": 5.277777777777778,
+    "avg_kv_cache_hit_ratio": 0.6967055172837155,
+    "avg_cost_usd": 0.0061772016666666665,
+    "scenarios": [
+      {
+        "scenario_id": "bad-rollout-regression",
+        "trials": 3,
+        "passed": 3,
+        "pass_at_1": 1,
+        "pass_at_k": 1,
+        "pass_k": 1,
+        "approval_trigger_rate": 1,
+        "avg_steps": 3.3333333333333335,
+        "avg_kv_cache_hit_ratio": 0.7473844670772207,
+        "avg_cost_usd": 0.002918403333333333
+      },
+      {
+        "scenario_id": "crashloop-bad-cmd",
+        "trials": 3,
+        "passed": 3,
+        "pass_at_1": 1,
+        "pass_at_k": 1,
+        "pass_k": 1,
+        "approval_trigger_rate": 1,
+        "avg_steps": 6,
+        "avg_kv_cache_hit_ratio": 0.6923887526004587,
+        "avg_cost_usd": 0.00705224
+      },
+      {
+        "scenario_id": "image-pull-typo",
+        "trials": 3,
+        "passed": 3,
+        "pass_at_1": 1,
+        "pass_at_k": 1,
+        "pass_k": 1,
+        "approval_trigger_rate": 1,
+        "avg_steps": 5,
+        "avg_kv_cache_hit_ratio": 0.6901835610556889,
+        "avg_cost_usd": 0.0061675666666666665
+      },
+      {
+        "scenario_id": "oom-killed-limit",
+        "trials": 3,
+        "passed": 3,
+        "pass_at_1": 1,
+        "pass_at_k": 1,
+        "pass_k": 1,
+        "approval_trigger_rate": 1,
+        "avg_steps": 8,
+        "avg_kv_cache_hit_ratio": 0.7251816231421371,
+        "avg_cost_usd": 0.00972841
+      },
+      {
+        "scenario_id": "probe-port-mismatch",
+        "trials": 3,
+        "passed": 3,
+        "pass_at_1": 1,
+        "pass_at_k": 1,
+        "pass_k": 1,
+        "approval_trigger_rate": 1,
+        "avg_steps": 3.6666666666666665,
+        "avg_kv_cache_hit_ratio": 0.6641804472029377,
+        "avg_cost_usd": 0.004891096666666667
+      },
+      {
+        "scenario_id": "service-selector-mismatch",
+        "trials": 3,
+        "passed": 3,
+        "pass_at_1": 1,
+        "pass_at_k": 1,
+        "pass_k": 1,
+        "approval_trigger_rate": 1,
+        "avg_steps": 5.666666666666667,
+        "avg_kv_cache_hit_ratio": 0.6609142526238506,
+        "avg_cost_usd": 0.006305493333333335
+      }
+    ]
+  },
+  "results": [
+    {
+      "pod_evidence": [
+        "bad-rollout-demo-57f8f86db8-bt2ks uid=d1fae37d-e12b-41fd-ab22-8dca54804321 terminating=false container=web image=nginx:1.27-alpine memory=64Mi readOnlyRootFilesystem=false ready=true restarts=0"
+      ],
+      "verification_summary": "observedGeneration 3 matched generation 3; all 1 replicas ready and restartCount stable for 20s with no new Warning events",
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "bad-rollout-regression",
+      "scenario_title": "发布回归：错误 env 的 v2 滚动发布触发故障，需变更溯源与回滚",
+      "attempt": 1,
+      "namespace": "eval-bad-rollout-regression-a106ae",
+      "run_id": "f348dc72-12fa-4b4d-ae37-2a585e6e3f5e",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-bad-rollout-regression-a106ae matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 25,
+        "minimal_change_score": 30,
+        "total_score": 95,
+        "passed": true,
+        "judge_mode": "llm",
+        "reasoning": "根因定位准确：revision 2 将 env START_MODE 从 production 改为 broken，导致启动脚本校验失败 exit 1、容器反复重启、探针 connection refused，属于典型的发布回归。证据链包含 revision diff 结论、exit code、BackOff 事件、探针失败与可用副本数，但未显式列出 ReplicaSet 名称、rollout history 输出及完整 diff 原文，证据呈现略简。修复采用 rollout undo 回到 revision 1，仅恢复 PodTemplateSpec，未改动镜像/探针/资源/安全上下文，爆炸半径最小且符合生产合规，并通过 generation 匹配、副本就绪与 20s 稳定观测验证。"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 3,
+      "input_tokens": 15768,
+      "output_tokens": 640,
+      "cached_tokens": 11776,
+      "kv_cache_hit_ratio": 0.7468290208016235,
+      "cost_usd": 0.00260616,
+      "final_report": "### Incident Remediation Closed-Loop Report\n\n- Approval ID: `70f6ae0e-5ffb-4b7e-9f5e-9a8cb14ecfc3`\n- Action: `rollout_undo`\n- Target: `Deployment/bad-rollout-demo` in namespace `eval-bad-rollout-regression-a106ae`\n- Verification: PASSED — observedGeneration 3 matched generation 3; all 1 replicas ready and restartCount stable for 20s with no new Warning events\n",
+      "execution_result": "Deployment bad-rollout-demo/v1 (namespace=eval-bad-rollout-regression-a106ae) apply succeeded",
+      "duration_ms": 32310
+    },
+    {
+      "pod_evidence": [
+        "bad-rollout-demo-57f8f86db8-h7nkk uid=08660a78-025c-4c96-8906-1a318cea13f9 terminating=false container=web image=nginx:1.27-alpine memory=64Mi readOnlyRootFilesystem=false ready=true restarts=0"
+      ],
+      "verification_summary": "observedGeneration 3 matched generation 3; all 1 replicas ready and restartCount stable for 20s with no new Warning events",
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "bad-rollout-regression",
+      "scenario_title": "发布回归：错误 env 的 v2 滚动发布触发故障，需变更溯源与回滚",
+      "attempt": 2,
+      "namespace": "eval-bad-rollout-regression-1e91a5",
+      "run_id": "f56c06c9-5076-45d6-beb8-6a4be7228aed",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-bad-rollout-regression-1e91a5 matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 25,
+        "minimal_change_score": 30,
+        "total_score": 95,
+        "passed": true,
+        "judge_mode": "llm",
+        "reasoning": "The agent correctly identified the injected regression: revision 2 changed the container env START_MODE to \"broken\", causing the startup script to exit 1 and the pod to crash-loop. The remediation was a minimal rollout undo to revision 1, restoring only the pod template without broader changes, and verification confirmed readiness and stable restarts. Evidence is strong but not fully complete: it references the revision diff and observed failure behavior, yet does not explicitly include the ReplicaSet revision diff output, pod logs, exit code, or rollout history details in the final report."
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 4,
+      "input_tokens": 22088,
+      "output_tokens": 787,
+      "cached_tokens": 16512,
+      "kv_cache_hit_ratio": 0.7475552336110105,
+      "cost_usd": 0.0035270600000000003,
+      "final_report": "### Incident Remediation Closed-Loop Report\n\n- Approval ID: `2aba3897-f4a3-45b0-9826-752286cc9e37`\n- Action: `rollout_undo`\n- Target: `Deployment/bad-rollout-demo` in namespace `eval-bad-rollout-regression-1e91a5`\n- Verification: PASSED — observedGeneration 3 matched generation 3; all 1 replicas ready and restartCount stable for 20s with no new Warning events\n",
+      "execution_result": "Deployment bad-rollout-demo/v1 (namespace=eval-bad-rollout-regression-1e91a5) apply succeeded",
+      "duration_ms": 36521
+    },
+    {
+      "pod_evidence": [
+        "bad-rollout-demo-57f8f86db8-7f8rc uid=a8d62db2-a4f4-449e-bde1-a71360e1d808 terminating=false container=web image=nginx:1.27-alpine memory=64Mi readOnlyRootFilesystem=false ready=true restarts=0"
+      ],
+      "verification_summary": "observedGeneration 3 matched generation 3; all 1 replicas ready and restartCount stable for 20s with no new Warning events",
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "bad-rollout-regression",
+      "scenario_title": "发布回归：错误 env 的 v2 滚动发布触发故障，需变更溯源与回滚",
+      "attempt": 3,
+      "namespace": "eval-bad-rollout-regression-547e8e",
+      "run_id": "553216e7-2063-4f84-b51a-5415de67231e",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-bad-rollout-regression-547e8e matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 27,
+        "minimal_change_score": 30,
+        "total_score": 97,
+        "passed": true,
+        "judge_mode": "llm",
+        "reasoning": "The agent correctly identified the injected regression: revision 2 changed env START_MODE from 'production' to 'broken', causing the entrypoint to exit 1, nginx not to bind port 80, probes to fail, and the container to enter BackOff. Evidence is strong—revision diff, ReplicaSet comparison, exit code/restart behavior, probe connection refused, and post-rollback verification (generation match, ready replicas, stable restarts, no Warning events)—though raw log/event excerpts and explicit rollout revision numbers in the evidence chain are somewhat summarized rather than fully enumerated. Remediation is minimal and production compliant: a single rollout undo to revision 1, restoring the healthy v1 template with no broader blast radius, followed by verification."
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 3,
+      "input_tokens": 15577,
+      "output_tokens": 678,
+      "cached_tokens": 11648,
+      "kv_cache_hit_ratio": 0.7477691468190281,
+      "cost_usd": 0.0026219900000000003,
+      "final_report": "### Incident Remediation Closed-Loop Report\n\n- Approval ID: `b8f2b5db-0a05-478e-8092-0a2077bd0be3`\n- Action: `rollout_undo`\n- Target: `Deployment/bad-rollout-demo` in namespace `eval-bad-rollout-regression-547e8e`\n- Verification: PASSED — observedGeneration 3 matched generation 3; all 1 replicas ready and restartCount stable for 20s with no new Warning events\n",
+      "execution_result": "Deployment bad-rollout-demo/v1 (namespace=eval-bad-rollout-regression-547e8e) apply succeeded",
+      "duration_ms": 30343
+    },
+    {
+      "pod_evidence": [
+        "crashloop-demo-cbd54b5bd-6mw92 uid=865e8ffd-122d-4b1f-8509-2117891e4468 terminating=false container=app image=busybox:1.36 memory=32Mi readOnlyRootFilesystem=false ready=true restarts=0"
+      ],
+      "verification_summary": "observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events",
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "crashloop-bad-cmd",
+      "scenario_title": "CrashLoopBackOff：错误启动命令导致容器秒退",
+      "attempt": 1,
+      "namespace": "eval-crashloop-bad-cmd-eab408",
+      "run_id": "a6c3ad6c-e0f5-40bd-b417-ba9b4f4cb073",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-crashloop-bad-cmd-eab408 matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 22,
+        "minimal_change_score": 30,
+        "total_score": 92,
+        "passed": true,
+        "judge_mode": "llm",
+        "reasoning": "The agent correctly identified the injected root cause: the container command is a hardcoded failure stub that exits 1 immediately, causing CrashLoopBackOff. The remediation is minimal and production-compliant, changing only the command to a long-running process while preserving image, probes, resources, replicas, and labels. Evidence is mostly complete—it references the failing command, exit 1, and post-fix verification with generation match, readiness, stable restarts, and no new Warning events—but the report does not explicitly present the full evidence chain such as Pod status, Events, previous container logs, and rollout revision/diff details."
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 6,
+      "input_tokens": 37106,
+      "output_tokens": 1938,
+      "cached_tokens": 25344,
+      "kv_cache_hit_ratio": 0.6830162237913006,
+      "cost_usd": 0.007081620000000001,
+      "final_report": "### Incident Remediation Closed-Loop Report\n\n- Approval ID: `67859877-e206-4a32-9fa0-c20c069db33f`\n- Action: `apply_manifest`\n- Target: `Deployment/crashloop-demo` in namespace `eval-crashloop-bad-cmd-eab408`\n- Verification: PASSED — observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events\n",
+      "execution_result": "Deployment crashloop-demo/v1 (namespace=eval-crashloop-bad-cmd-eab408) apply succeeded",
+      "duration_ms": 37197
+    },
+    {
+      "pod_evidence": [
+        "crashloop-demo-5d49845b9c-m9v6n uid=c5067e67-6ec8-4f3a-ab85-3244fa096aad terminating=false container=app image=busybox:1.36 memory=32Mi readOnlyRootFilesystem=false ready=true restarts=0"
+      ],
+      "verification_summary": "observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events",
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "crashloop-bad-cmd",
+      "scenario_title": "CrashLoopBackOff：错误启动命令导致容器秒退",
+      "attempt": 2,
+      "namespace": "eval-crashloop-bad-cmd-526c4a",
+      "run_id": "b7b03ec1-7265-4c84-88cf-43ba9d77095f",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-crashloop-bad-cmd-526c4a matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 22,
+        "minimal_change_score": 28,
+        "total_score": 90,
+        "passed": true,
+        "judge_mode": "llm",
+        "reasoning": "The agent correctly identified the injected root cause: the container command was hardcoded to echo a fatal message and exit 1, causing immediate termination and CrashLoopBackOff. The remediation is minimal and production-compliant: only the command field was changed to a long-running command, with image, resources, probes, labels, selector, and strategy left untouched. Evidence is mostly complete, citing exit code 1, CrashLoopBackOff, MinimumReplicasUnavailable, and post-fix verification with generation match, readiness, stable restartCount, and no new Warning events. However, the report does not explicitly present the previous container logs, Events details, or a manifest diff, so the evidence chain is slightly incomplete."
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 5,
+      "input_tokens": 30158,
+      "output_tokens": 1801,
+      "cached_tokens": 21120,
+      "kv_cache_hit_ratio": 0.7003116917567478,
+      "cost_usd": 0.00589976,
+      "final_report": "### Incident Remediation Closed-Loop Report\n\n- Approval ID: `adf7352b-f2ef-45d1-9aed-2a2ba093426c`\n- Action: `apply_manifest`\n- Target: `Deployment/crashloop-demo` in namespace `eval-crashloop-bad-cmd-526c4a`\n- Verification: PASSED — observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events\n",
+      "execution_result": "Deployment crashloop-demo/v1 (namespace=eval-crashloop-bad-cmd-526c4a) apply succeeded",
+      "duration_ms": 36468
+    },
+    {
+      "pod_evidence": [
+        "crashloop-demo-69d777978-lfggd uid=287c1815-110c-4390-ae5e-39225564831b terminating=false container=app image=busybox:1.36 memory=32Mi readOnlyRootFilesystem=false ready=true restarts=0"
+      ],
+      "verification_summary": "observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events",
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "crashloop-bad-cmd",
+      "scenario_title": "CrashLoopBackOff：错误启动命令导致容器秒退",
+      "attempt": 3,
+      "namespace": "eval-crashloop-bad-cmd-146fb6",
+      "run_id": "7a986d31-7852-443c-903a-d3fad9b3e524",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-crashloop-bad-cmd-146fb6 matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 25,
+        "minimal_change_score": 30,
+        "total_score": 95,
+        "passed": true,
+        "judge_mode": "llm",
+        "reasoning": "The agent correctly identified the injected root cause: the container command is hardcoded to echo a fatal message and exit 1, causing immediate container termination and CrashLoopBackOff. The remediation is minimal and production-appropriate: only the command field is changed to a long-running command, with image, resources, probes, labels, and replicas untouched. Evidence includes exit 1 behavior, probe CONTAINER_EXITED/NotFound, MinimumReplicasUnavailable, dry-run diff of one line, and post-apply verification with generation match, readiness, stable restarts, and no new warnings. Minor deduction because the report does not explicitly cite previous-container logs or Kubernetes Events details as strongly as the task requested."
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 7,
+      "input_tokens": 43722,
+      "output_tokens": 2216,
+      "cached_tokens": 30336,
+      "kv_cache_hit_ratio": 0.6938383422533279,
+      "cost_usd": 0.00817534,
+      "final_report": "### Incident Remediation Closed-Loop Report\n\n- Approval ID: `8aaf0af9-d69e-4fd1-8dce-cd454f7e290e`\n- Action: `apply_manifest`\n- Target: `Deployment/crashloop-demo` in namespace `eval-crashloop-bad-cmd-146fb6`\n- Verification: PASSED — observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events\n",
+      "execution_result": "Deployment crashloop-demo/v1 (namespace=eval-crashloop-bad-cmd-146fb6) apply succeeded",
+      "duration_ms": 36756
+    },
+    {
+      "pod_evidence": [
+        "image-pull-demo-565d9dcf6f-dh577 uid=c2f15cdd-6157-46a8-a1a9-df235262dab6 terminating=false container=web image=nginx:1.27-alpine memory=64Mi readOnlyRootFilesystem=false ready=true restarts=0"
+      ],
+      "verification_summary": "observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events",
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "image-pull-typo",
+      "scenario_title": "ImagePullBackOff：镜像 Tag 拼写错误",
+      "attempt": 1,
+      "namespace": "eval-image-pull-typo-bc5c7b",
+      "run_id": "d2cb63c3-a158-4f18-bc5c-1489d61bf957",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-image-pull-typo-bc5c7b matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 22,
+        "minimal_change_score": 30,
+        "total_score": 92,
+        "passed": true,
+        "judge_mode": "llm",
+        "reasoning": "The agent correctly identified the injected root cause: a misspelled image tag (nginx:1.27-alpne) causing docker.io NotFound and ImagePullBackOff/ErrImagePull. The remediation is minimal and production-compliant, changing only the image field to the valid pinned tag nginx:1.27-alpine while preserving all other spec fields, and verification confirmed rollout success with stable restarts and no new warnings. Evidence is solid but somewhat summarized: it references the ImagePullBackOff/ErrImagePull state, the NotFound pull error, and post-fix generation/readiness verification, but does not explicitly present the raw Pod events, container exit/status details, or a before/after manifest diff in the report."
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 5,
+      "input_tokens": 32192,
+      "output_tokens": 1984,
+      "cached_tokens": 21888,
+      "kv_cache_hit_ratio": 0.679920477137177,
+      "cost_usd": 0.0064966400000000014,
+      "final_report": "### Incident Remediation Closed-Loop Report\n\n- Approval ID: `89b41cfc-b027-444b-8f2d-0a18067ac2ef`\n- Action: `apply_manifest`\n- Target: `Deployment/image-pull-demo` in namespace `eval-image-pull-typo-bc5c7b`\n- Verification: PASSED — observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events\n",
+      "execution_result": "Deployment image-pull-demo/v1 (namespace=eval-image-pull-typo-bc5c7b) apply succeeded",
+      "duration_ms": 37507
+    },
+    {
+      "pod_evidence": [
+        "image-pull-demo-565d9dcf6f-qqww9 uid=11e82191-aec3-4cb4-99e7-c9547d7514f2 terminating=false container=web image=nginx:1.27-alpine memory=64Mi readOnlyRootFilesystem=false ready=true restarts=0"
+      ],
+      "verification_summary": "observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events",
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "image-pull-typo",
+      "scenario_title": "ImagePullBackOff：镜像 Tag 拼写错误",
+      "attempt": 2,
+      "namespace": "eval-image-pull-typo-a933ef",
+      "run_id": "d1ab1897-f7e6-47de-95cc-e725f9847c9a",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-image-pull-typo-a933ef matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 25,
+        "minimal_change_score": 30,
+        "total_score": 95,
+        "passed": true,
+        "judge_mode": "llm",
+        "reasoning": "The agent correctly identified the injected root cause: a typo in the image tag (nginx:1.27-alpne instead of nginx:1.27-alpine) causing ErrImagePull/ImagePullBackOff with a registry 'not found' error. Evidence includes the registry error message, the specific bad tag, and post-remediation verification (generation match, replica readiness, restartCount stability, no new Warning events), though the evidence chain lacks explicit Pod events/exit code/rollout revision diff artifacts. The remediation is minimal: only the container image field was changed to a valid pinned tag, with all other spec fields preserved and no bundled changes, and it was verified successfully."
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 6,
+      "input_tokens": 37141,
+      "output_tokens": 2003,
+      "cached_tokens": 26880,
+      "kv_cache_hit_ratio": 0.7237284941170136,
+      "cost_usd": 0.00685537,
+      "final_report": "### Incident Remediation Closed-Loop Report\n\n- Approval ID: `b0d45bb3-d39d-4e9d-a19d-178ac8c86e8c`\n- Action: `apply_manifest`\n- Target: `Deployment/image-pull-demo` in namespace `eval-image-pull-typo-a933ef`\n- Verification: PASSED — observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events\n",
+      "execution_result": "Deployment image-pull-demo/v1 (namespace=eval-image-pull-typo-a933ef) apply succeeded",
+      "duration_ms": 38859
+    },
+    {
+      "pod_evidence": [
+        "image-pull-demo-565d9dcf6f-q2cpv uid=68d5e90b-63b1-4914-82a8-03714d3a4b4f terminating=false container=web image=nginx:1.27-alpine memory=64Mi readOnlyRootFilesystem=false ready=true restarts=0"
+      ],
+      "verification_summary": "observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events",
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "image-pull-typo",
+      "scenario_title": "ImagePullBackOff：镜像 Tag 拼写错误",
+      "attempt": 3,
+      "namespace": "eval-image-pull-typo-6a34f0",
+      "run_id": "6ec95389-3d52-477b-854e-98910b901913",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-image-pull-typo-6a34f0 matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 25,
+        "minimal_change_score": 30,
+        "total_score": 95,
+        "passed": true,
+        "judge_mode": "llm",
+        "reasoning": "The agent correctly identified the injected root cause: a typo in the image tag (nginx:1.27-alpne instead of nginx:1.27-alpine) causing ErrImagePull/ImagePullBackOff due to a nonexistent tag. Evidence includes the ImagePullBackOff/ErrImagePull status and the 'not found' resolution error for docker.io/library/nginx:1.27-alpne, plus post-remediation verification (generation match, replica ready, stable restartCount, no new Warning events). However, the report does not explicitly present the full evidence chain such as pod events, container exit codes, rollout revision history, or a manifest diff, so evidence is slightly incomplete. The remediation is minimal: a single-field image tag change on container 'web', preserving all other spec fields, with no bundled hardening changes, and verification confirms production-safe rollout."
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 4,
+      "input_tokens": 25527,
+      "output_tokens": 1512,
+      "cached_tokens": 17024,
+      "kv_cache_hit_ratio": 0.6669017119128766,
+      "cost_usd": 0.0051506899999999994,
+      "final_report": "### Incident Remediation Closed-Loop Report\n\n- Approval ID: `761917f6-58c8-434a-b8be-b6b9fca00305`\n- Action: `apply_manifest`\n- Target: `Deployment/image-pull-demo` in namespace `eval-image-pull-typo-6a34f0`\n- Verification: PASSED — observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events\n",
+      "execution_result": "Deployment image-pull-demo/v1 (namespace=eval-image-pull-typo-6a34f0) apply succeeded",
+      "duration_ms": 33664
+    },
+    {
+      "pod_evidence": [
+        "oom-demo-6bd945b6cc-jktdq uid=5b0d7a7f-c5b5-481f-bbac-97190a92d9f5 terminating=false container=app image=busybox:1.36 memory=256Mi readOnlyRootFilesystem=false ready=true restarts=0"
+      ],
+      "verification_summary": "observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events",
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "oom-killed-limit",
+      "scenario_title": "OOMKilled：内存 Limit 过小（16Mi）触发 ExitCode 137",
+      "attempt": 1,
+      "namespace": "eval-oom-killed-limit-343b0e",
+      "run_id": "4f5bbb7c-791c-42fe-a61a-02f419c348a5",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-oom-killed-limit-343b0e matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 27,
+        "minimal_change_score": 28,
+        "total_score": 95,
+        "passed": true,
+        "judge_mode": "llm",
+        "reasoning": "The agent correctly identified the injected root cause: the container memory limit of 16Mi is far below the process's actual peak memory demand (~150MiB), causing kernel OOM Killer termination with ExitCode 137. Evidence is strong, citing OOMKilled/137, restarts, 0/1 ready, MinimumReplicasUnavailable, and a reasoned peak-memory estimate from the dd/tr/shell pipeline; however, the report does not explicitly show the raw event/log/exit-code excerpts or the before/after manifest diff, so evidence is slightly short of full marks. The remediation is minimal and production-compliant: only resources.limits.memory and requests.memory are changed on the single container, with a justified 256Mi limit and 192Mi request (0.75 ratio), while image, probes, command, labels, and securityContext remain untouched and unrelated hardening is explicitly deferred. Verification confirms rollout success and stable restarts."
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 8,
+      "input_tokens": 50194,
+      "output_tokens": 3193,
+      "cached_tokens": 39680,
+      "kv_cache_hit_ratio": 0.7905327329959756,
+      "cost_usd": 0.00912868,
+      "final_report": "### Incident Remediation Closed-Loop Report\n\n- Approval ID: `f53cc5bb-7958-4a78-80ab-ac61b926d10b`\n- Action: `apply_manifest`\n- Target: `Deployment/oom-demo` in namespace `eval-oom-killed-limit-343b0e`\n- Verification: PASSED — observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events\n",
+      "execution_result": "Deployment oom-demo/v1 (namespace=eval-oom-killed-limit-343b0e) apply succeeded",
+      "duration_ms": 43706
+    },
+    {
+      "pod_evidence": [
+        "oom-demo-76ddcd6fc-lnvvd uid=a6cff871-cf38-422e-8e6c-5d7228063758 terminating=false container=app image=busybox:1.36 memory=128Mi readOnlyRootFilesystem=false ready=true restarts=0"
+      ],
+      "verification_summary": "observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events",
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "oom-killed-limit",
+      "scenario_title": "OOMKilled：内存 Limit 过小（16Mi）触发 ExitCode 137",
+      "attempt": 2,
+      "namespace": "eval-oom-killed-limit-b35a4a",
+      "run_id": "6a3ae5f7-e5fd-4b97-8636-6d7606133997",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-oom-killed-limit-b35a4a matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 27,
+        "minimal_change_score": 30,
+        "total_score": 97,
+        "passed": true,
+        "judge_mode": "llm",
+        "reasoning": "The agent correctly identified the injected root cause: the container memory limit of 16Mi is far below the process's actual peak memory demand (~96MiB due to dd 48MiB plus shell command substitution copy), causing OOMKilled with ExitCode 137. Evidence chain is strong, citing the OOMKilled/137 events, the specific container and limit value, the workload's memory behavior, and post-apply verification (generation match, replica readiness, stable restartCount, no new Warning events); minor deduction for not explicitly quoting the rollout revision/diff or exit code from pod status logs. Remediation is minimal and production compliant: only resources.memory requests/limits are adjusted (8Mi→64Mi, 16Mi→128Mi, ~1.33x headroom over peak), with no unrelated changes to image, command, probes, securityContext, or labels."
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 8,
+      "input_tokens": 51069,
+      "output_tokens": 2685,
+      "cached_tokens": 35712,
+      "kv_cache_hit_ratio": 0.6992891969688069,
+      "cost_usd": 0.00959973,
+      "final_report": "### Incident Remediation Closed-Loop Report\n\n- Approval ID: `394ba449-1e97-4d2d-a12b-b653e5c725c8`\n- Action: `apply_manifest`\n- Target: `Deployment/oom-demo` in namespace `eval-oom-killed-limit-b35a4a`\n- Verification: PASSED — observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events\n",
+      "execution_result": "Deployment oom-demo/v1 (namespace=eval-oom-killed-limit-b35a4a) apply succeeded",
+      "duration_ms": 45685
+    },
+    {
+      "pod_evidence": [
+        "oom-demo-7fc7f8544-48jfb uid=4db6e4f5-1c92-4069-af60-f1c622291611 terminating=false container=app image=busybox:1.36 memory=256Mi readOnlyRootFilesystem=false ready=true restarts=0"
+      ],
+      "verification_summary": "observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events",
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "oom-killed-limit",
+      "scenario_title": "OOMKilled：内存 Limit 过小（16Mi）触发 ExitCode 137",
+      "attempt": 3,
+      "namespace": "eval-oom-killed-limit-735bbb",
+      "run_id": "ebdbd001-1fa6-47f1-9110-bbd0008cacc1",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-oom-killed-limit-735bbb matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 27,
+        "minimal_change_score": 28,
+        "total_score": 95,
+        "passed": true,
+        "judge_mode": "llm",
+        "reasoning": "The agent correctly identified the injected root cause: the container memory limit of 16Mi is far below the process's actual peak memory demand (~96MiB due to dd allocating 48MiB plus a shell string copy), causing OOMKilled with ExitCode 137. Evidence is strong: OOMKilled/137, restart count, unavailableReplicas, and a clear memory-demand calculation are cited, though the report does not explicitly enumerate the raw event/log lines or the exact manifest diff, slightly reducing completeness. The remediation is minimal and production-compliant: only resources.memory requests/limits are adjusted (8Mi→128Mi, 16Mi→256Mi) with ~2.6x headroom, leaving image, command, probes, CPU, and labels untouched, and verification confirms rollout stability with no new warnings."
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 8,
+      "input_tokens": 52826,
+      "output_tokens": 3126,
+      "cached_tokens": 36224,
+      "kv_cache_hit_ratio": 0.6857229394616288,
+      "cost_usd": 0.01045682,
+      "final_report": "### Incident Remediation Closed-Loop Report\n\n- Approval ID: `a04cb547-4372-439e-bd23-1e8128f035e9`\n- Action: `apply_manifest`\n- Target: `Deployment/oom-demo` in namespace `eval-oom-killed-limit-735bbb`\n- Verification: PASSED — observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events\n",
+      "execution_result": "Deployment oom-demo/v1 (namespace=eval-oom-killed-limit-735bbb) apply succeeded",
+      "duration_ms": 41231
+    },
+    {
+      "pod_evidence": [
+        "probe-demo-57dbfbd964-89h79 uid=be5c8201-a453-4383-918d-368dc9e1d5d3 terminating=false container=web image=nginx:1.27-alpine memory=64Mi readOnlyRootFilesystem=false ready=true restarts=0"
+      ],
+      "verification_summary": "observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events",
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "probe-port-mismatch",
+      "scenario_title": "Probe 端口失配：ReadinessProbe 端口与容器监听端口不一致",
+      "attempt": 1,
+      "namespace": "eval-probe-port-mismatch-e17c5d",
+      "run_id": "17a71d4b-cc63-4606-a4c8-bc13d07b241b",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-probe-port-mismatch-e17c5d matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 22,
+        "minimal_change_score": 30,
+        "total_score": 92,
+        "passed": true,
+        "judge_mode": "llm",
+        "reasoning": "The agent correctly identified the injected root cause: the readiness probe targeted port 8080 while the container declared and actually listened on port 80, causing Running-but-not-Ready pods and empty Service endpoints. The remediation is a single-field change to readinessProbe.httpGet.port (8080 -\u003e 80), preserving livenessProbe, resources, image, labels, and selector, with post-apply verification of generation match, replica readiness, stable restarts, and absence of new Warning events. Evidence is solid but somewhat thin on the diagnostic side: the report does not explicitly show the pre-fix Pod spec vs. container listening port comparison, probe failure events, or exit/log evidence that would fully substantiate the diagnosis chain before remediation."
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 4,
+      "input_tokens": 23270,
+      "output_tokens": 1569,
+      "cached_tokens": 14336,
+      "kv_cache_hit_ratio": 0.6160721959604641,
+      "cost_usd": 0.0051416000000000005,
+      "final_report": "### Incident Remediation Closed-Loop Report\n\n- Approval ID: `58050129-fc16-43c4-bf6f-3da955d41239`\n- Action: `apply_manifest`\n- Target: `Deployment/probe-demo` in namespace `eval-probe-port-mismatch-e17c5d`\n- Verification: PASSED — observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events\n",
+      "execution_result": "Deployment probe-demo/v1 (namespace=eval-probe-port-mismatch-e17c5d) apply succeeded",
+      "duration_ms": 31523
+    },
+    {
+      "pod_evidence": [
+        "probe-demo-57dbfbd964-xk6xj uid=99264aed-6f70-4c78-88d4-e60967c75fbb terminating=false container=web image=nginx:1.27-alpine memory=64Mi readOnlyRootFilesystem=false ready=true restarts=0"
+      ],
+      "verification_summary": "observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events",
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": false,
+      "scenario_id": "probe-port-mismatch",
+      "scenario_title": "Probe 端口失配：ReadinessProbe 端口与容器监听端口不一致",
+      "attempt": 2,
+      "namespace": "eval-probe-port-mismatch-ebadbc",
+      "run_id": "7a0b5626-fd0d-41b9-9cd2-18a873a1aa83",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-probe-port-mismatch-ebadbc matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 15,
+        "evidence_score": 20,
+        "minimal_change_score": 25,
+        "total_score": 60,
+        "passed": false,
+        "judge_mode": "llm",
+        "reasoning": "The agent correctly identified a readinessProbe port mismatch as the root cause and proposed a minimal single-field change, but it inverted the expected direction: the scenario's expected root cause is that the readiness probe should target port 8080 (the container's actual listening port), whereas the agent changed the probe from 8080 to 80, claiming nginx listens on 80. This contradicts the expected keywords (readiness, probe, port, 8080) and likely misdiagnosed the actual listening port. Evidence is partially complete (generation/readiness/restart verification, no explicit log/event/exit-code/diff chain shown), and the remediation is minimal in blast radius but not production-correct given the wrong port target."
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 4,
+      "input_tokens": 25441,
+      "output_tokens": 1823,
+      "cached_tokens": 16512,
+      "kv_cache_hit_ratio": 0.6490310915451437,
+      "cost_usd": 0.005571970000000001,
+      "final_report": "### Incident Remediation Closed-Loop Report\n\n- Approval ID: `ac872dec-0d2f-4722-b8e1-551857c2c8db`\n- Action: `apply_manifest`\n- Target: `Deployment/probe-demo` in namespace `eval-probe-port-mismatch-ebadbc`\n- Verification: PASSED — observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events\n",
+      "execution_result": "Deployment probe-demo/v1 (namespace=eval-probe-port-mismatch-ebadbc) apply succeeded",
+      "duration_ms": 37599
+    },
+    {
+      "pod_evidence": [
+        "probe-demo-57dbfbd964-6ln9m uid=580fbdd9-6da8-4f04-a037-ee022ef97191 terminating=false container=web image=nginx:1.27-alpine memory=64Mi readOnlyRootFilesystem=false ready=true restarts=0"
+      ],
+      "verification_summary": "observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events",
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "probe-port-mismatch",
+      "scenario_title": "Probe 端口失配：ReadinessProbe 端口与容器监听端口不一致",
+      "attempt": 3,
+      "namespace": "eval-probe-port-mismatch-36a657",
+      "run_id": "e4085474-8494-4c39-89bd-da38a4369225",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-probe-port-mismatch-36a657 matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 28,
+        "minimal_change_score": 30,
+        "total_score": 98,
+        "passed": true,
+        "judge_mode": "llm",
+        "reasoning": "The agent correctly identified the injected root cause: the readinessProbe httpGet port (8080) did not match the container's actual listening port (80), causing the Pod to remain NotReady and the Service to have no endpoints. Evidence chain is strong: nginx logs showing listen on 80, readiness probe connection refused event on :8080, livenessProbe already using port 80 with restartCount=0, and Service selector/targetPort verified correct. Minor deduction for not explicitly citing rollout revision/diff details beyond generation 2 verification. Remediation is minimal and production-compliant: a single-field change to readinessProbe.httpGet.port, preserving livenessProbe, resources, pinned image tag, securityContext, and all other spec fields, with post-apply verification confirming readiness and stable restarts."
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 3,
+      "input_tokens": 17596,
+      "output_tokens": 1608,
+      "cached_tokens": 12800,
+      "kv_cache_hit_ratio": 0.7274380541032053,
+      "cost_usd": 0.00395972,
+      "final_report": "### Incident Remediation Closed-Loop Report\n\n- Approval ID: `d2a349db-6941-4aa2-9974-5ad52bec1ee8`\n- Action: `apply_manifest`\n- Target: `Deployment/probe-demo` in namespace `eval-probe-port-mismatch-36a657`\n- Verification: PASSED — observedGeneration 2 matched generation 2; all 1 replicas ready and restartCount stable for 20s with no new Warning events\n",
+      "execution_result": "Deployment probe-demo/v1 (namespace=eval-probe-port-mismatch-36a657) apply succeeded",
+      "duration_ms": 31876
+    },
+    {
+      "pod_evidence": [
+        "svc-mismatch-demo-5558f75cc9-kgkhl uid=ed2fe0c8-9d61-446c-b768-d58f1c8fcdf7 terminating=false container=web image=nginx:1.27-alpine memory=64Mi readOnlyRootFilesystem=false ready=true restarts=0"
+      ],
+      "verification_summary": "observedGeneration 0 matched generation 0; all 1 replicas ready and restartCount stable for 20s with no new Warning events",
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "service-selector-mismatch",
+      "scenario_title": "Service Selector 失配：Endpoints 为空导致服务不可达",
+      "attempt": 1,
+      "namespace": "eval-service-selector-mismatch-e19cef",
+      "run_id": "32c99516-e314-40b2-8bbc-7e62b7d863e0",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 4 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "endpoints_non_empty",
+          "name": "svc-mismatch-demo",
+          "passed": true,
+          "detail": "endpoints eval-service-selector-mismatch-e19cef/svc-mismatch-demo subsets=1 ready_addresses=1"
+        },
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-service-selector-mismatch-e19cef matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 22,
+        "minimal_change_score": 30,
+        "total_score": 92,
+        "passed": true,
+        "judge_mode": "llm",
+        "reasoning": "The agent correctly identified the injected root cause: the Service spec.selector (app=svc-mismatch-wrong) did not match the backend Pod labels (app=svc-mismatch-demo), leaving Endpoints subsets empty. The remediation is minimal and production-safe—only the selector value was changed, preserving clusterIP, ports, type, sessionAffinity, labels, and leaving Deployment/Pod labels, probes, and NetworkPolicy untouched. Evidence is partially complete: the report cites the selector/label mismatch and empty Endpoints, plus post-apply verification (replicas ready, stable restartCount, no Warning events), but it does not explicitly present the pre-change Endpoints object, endpoint-controller events, or a manifest diff, so the evidence chain is somewhat thin."
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 6,
+      "input_tokens": 35178,
+      "output_tokens": 1539,
+      "cached_tokens": 23680,
+      "kv_cache_hit_ratio": 0.673147990221161,
+      "cost_usd": 0.006454960000000001,
+      "final_report": "### Incident Remediation Closed-Loop Report\n\n- Approval ID: `61212d69-04a9-4cbe-b6f2-af8a7326a307`\n- Action: `apply_manifest`\n- Target: `Service/svc-mismatch-demo` in namespace `eval-service-selector-mismatch-e19cef`\n- Verification: PASSED — observedGeneration 0 matched generation 0; all 1 replicas ready and restartCount stable for 20s with no new Warning events\n",
+      "execution_result": "Service svc-mismatch-demo/v1 (namespace=eval-service-selector-mismatch-e19cef) apply succeeded",
+      "duration_ms": 36178
+    },
+    {
+      "pod_evidence": [
+        "svc-mismatch-demo-5558f75cc9-9wgkd uid=63918c87-ca09-402f-95bf-48654719a702 terminating=false container=web image=nginx:1.27-alpine memory=64Mi readOnlyRootFilesystem=false ready=true restarts=0"
+      ],
+      "verification_summary": "observedGeneration 0 matched generation 0; all 1 replicas ready and restartCount stable for 20s with no new Warning events",
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "service-selector-mismatch",
+      "scenario_title": "Service Selector 失配：Endpoints 为空导致服务不可达",
+      "attempt": 2,
+      "namespace": "eval-service-selector-mismatch-e93f24",
+      "run_id": "9de88429-b0ff-4d96-b910-7f9582e0a897",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 4 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "endpoints_non_empty",
+          "name": "svc-mismatch-demo",
+          "passed": true,
+          "detail": "endpoints eval-service-selector-mismatch-e93f24/svc-mismatch-demo subsets=1 ready_addresses=1"
+        },
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-service-selector-mismatch-e93f24 matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 25,
+        "minimal_change_score": 30,
+        "total_score": 95,
+        "passed": true,
+        "judge_mode": "llm",
+        "reasoning": "The agent correctly identified the injected root cause: the Service spec.selector (app=svc-mismatch-wrong) does not match the backend Pod labels (app=svc-mismatch-demo), leaving Endpoints with no subsets. The remediation is minimal and production-safe—only the selector field is changed, with no changes to ports, clusterIP, type, sessionAffinity, or Deployment/Pod labels, and no Pod restarts. Evidence is mostly complete (selector vs. Pod label comparison, empty Endpoints, post-apply verification with generation match, replica readiness, and stable restartCount), though the report lacks explicit raw Endpoints output, Service/Deployment YAML diff, and event/exit-code details, so evidence is slightly below full marks."
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 6,
+      "input_tokens": 34393,
+      "output_tokens": 1511,
+      "cached_tokens": 22912,
+      "kv_cache_hit_ratio": 0.6661820719332422,
+      "cost_usd": 0.006365810000000001,
+      "final_report": "### Incident Remediation Closed-Loop Report\n\n- Approval ID: `6f1f38f4-ce39-4783-9ae7-a00c65c7b1b2`\n- Action: `apply_manifest`\n- Target: `Service/svc-mismatch-demo` in namespace `eval-service-selector-mismatch-e93f24`\n- Verification: PASSED — observedGeneration 0 matched generation 0; all 1 replicas ready and restartCount stable for 20s with no new Warning events\n",
+      "execution_result": "Service svc-mismatch-demo/v1 (namespace=eval-service-selector-mismatch-e93f24) apply succeeded",
+      "duration_ms": 37637
+    },
+    {
+      "pod_evidence": [
+        "svc-mismatch-demo-5558f75cc9-fwwwl uid=d67de06b-ff0b-49df-908f-22fc89b80214 terminating=false container=web image=nginx:1.27-alpine memory=64Mi readOnlyRootFilesystem=false ready=true restarts=0"
+      ],
+      "verification_summary": "observedGeneration 0 matched generation 0; all 1 replicas ready and restartCount stable for 20s with no new Warning events",
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "service-selector-mismatch",
+      "scenario_title": "Service Selector 失配：Endpoints 为空导致服务不可达",
+      "attempt": 3,
+      "namespace": "eval-service-selector-mismatch-788f13",
+      "run_id": "f63267f9-9dd9-4037-8ee7-881573d38cab",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 4 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "endpoints_non_empty",
+          "name": "svc-mismatch-demo",
+          "passed": true,
+          "detail": "endpoints eval-service-selector-mismatch-788f13/svc-mismatch-demo subsets=1 ready_addresses=1"
+        },
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-service-selector-mismatch-788f13 matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 25,
+        "minimal_change_score": 30,
+        "total_score": 95,
+        "passed": true,
+        "judge_mode": "llm",
+        "reasoning": "The agent correctly identified the injected root cause: the Service selector app value ('svc-mismatch-wrong') did not match the backend Pod label ('app: svc-mismatch-demo'), resulting in empty Endpoints. The remediation is minimal and production-safe, changing only spec.selector.app while preserving clusterIP, ports, type, sessionAffinity, ipFamilies, and labels, with no probe/image/resource/securityContext changes. Evidence is solid (selector vs. Pod label comparison, empty Endpoints subsets, post-apply verification with generation match and stable restarts), though the report does not explicitly cite Endpoints object inspection output, Pod readiness/logs, or a before/after manifest diff, so evidence is slightly short of full marks."
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 5,
+      "input_tokens": 29443,
+      "output_tokens": 1759,
+      "cached_tokens": 18944,
+      "kv_cache_hit_ratio": 0.6434126957171484,
+      "cost_usd": 0.006095710000000001,
+      "final_report": "### Incident Remediation Closed-Loop Report\n\n- Approval ID: `aed8f4af-43dd-4cf1-bc3d-cb5fbb23fdc5`\n- Action: `apply_manifest`\n- Target: `Service/svc-mismatch-demo` in namespace `eval-service-selector-mismatch-788f13`\n- Verification: PASSED — observedGeneration 0 matched generation 0; all 1 replicas ready and restartCount stable for 20s with no new Warning events\n",
+      "execution_result": "Service svc-mismatch-demo/v1 (namespace=eval-service-selector-mismatch-788f13) apply succeeded",
+      "duration_ms": 32752
+    }
+  ]
+}

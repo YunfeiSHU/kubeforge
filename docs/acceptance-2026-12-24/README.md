@@ -1,6 +1,12 @@
 # KubeForge 验收记录
 
-## 最终复验 · 6406924
+## 最新复验 · 1c3efc1
+
+[两轮对比](comparison.md) · [逐次结果](recheck.md) · [完整 JSON](recheck.json)
+
+功能与稳态复核通过 18/18，功能和 Judge 同时通过 17/18。探针第 2 次的评分与场景恢复规则不一致，保留原分。
+
+## 上轮复验 · 6406924
 
 [逐轮报告](final.md) · [结构化证据](final.json) · [测试日志](gates.txt) · [工作台模拟数据截图](workbench.png)
 
