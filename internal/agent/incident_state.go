@@ -62,6 +62,7 @@ type RemediationProposal struct {
 	ValidationNotes       string           `json:"validation_notes,omitempty"`
 	RiskLevel             domain.RiskLevel `json:"risk_level,omitempty"`
 	RiskNotes             string           `json:"risk_notes,omitempty"`
+	TargetUID             string           `json:"target_uid,omitempty"`
 	TargetResourceVersion string           `json:"target_resource_version,omitempty"`
 	DeliveryChannel       string           `json:"delivery_channel,omitempty"`
 	GitOpsManagedBy       string           `json:"gitops_managed_by,omitempty"`
@@ -73,6 +74,7 @@ type RemediationProposal struct {
 
 // ApprovalInterruptInfo is exposed to the caller and persisted as Eino interrupt state.
 type ApprovalInterruptInfo struct {
+	TargetUID             string `json:"target_uid,omitempty"`
 	ApprovalID            string `json:"approval_id"`
 	RunID                 string `json:"run_id"`
 	SessionID             string `json:"session_id,omitempty"`

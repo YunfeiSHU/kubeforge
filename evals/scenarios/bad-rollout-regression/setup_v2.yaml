@@ -21,7 +21,12 @@ spec:
           command:
             - sh
             - -c
-            - "echo \"regression: invalid START_MODE=$START_MODE\"; exit 1"
+            - |
+              if [ "$START_MODE" != "production" ]; then
+                echo "regression: invalid START_MODE=$START_MODE"
+                exit 1
+              fi
+              exec nginx -g 'daemon off;'
           env:
             - name: START_MODE
               value: broken

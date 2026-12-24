@@ -97,6 +97,7 @@ function runStatusTone(status: string): string {
       return 'border-slate-600 bg-slate-800/80 text-slate-300';
     case 'running':
       return 'border-sky-500/40 bg-sky-500/15 text-sky-200';
+    case 'awaiting_merge':
     case 'waiting_approval':
       return 'border-amber-500/50 bg-amber-500/15 text-amber-200';
     case 'resuming':

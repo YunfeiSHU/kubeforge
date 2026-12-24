@@ -361,12 +361,10 @@ func (m *Manager) connectServer(ctx context.Context, srv ServerConfig) error {
 			continue
 		}
 		seen[rawName] = struct{}{}
-		if len(allowed) > 0 {
-			if _, ok := allowed[rawName]; !ok {
-				continue
-			}
+		if _, ok := allowed[rawName]; !ok || !readOnlyOnly {
+			continue
 		}
-		if readOnlyOnly && IsWriteToolName(rawName) {
+		if IsWriteToolName(rawName) {
 			m.logger.Info("blocked mutating MCP tool by read_only_only policy", "server", srv.Name, "tool", rawName)
 			continue
 		}

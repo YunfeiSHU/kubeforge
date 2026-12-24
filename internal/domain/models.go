@@ -123,6 +123,7 @@ type ApprovalRequest struct {
 	ExecutionOutput       string         `json:"execution_output,omitempty"`
 	TargetKind            string         `json:"target_kind,omitempty"`
 	TargetName            string         `json:"target_name,omitempty"`
+	TargetUID             string         `json:"target_uid,omitempty"`
 	TargetResourceVersion string         `json:"target_resource_version,omitempty"`
 	DeliveryChannel       string         `json:"delivery_channel,omitempty"`
 	GitOpsManagedBy       string         `json:"gitops_managed_by,omitempty"`

@@ -1,0 +1,7 @@
+--- PASS: TestKindKnownRepairs (1.76s)
+    --- PASS: TestKindKnownRepairs/service-selector-mismatch (27.79s)
+    --- PASS: TestKindKnownRepairs/bad-rollout-regression (27.88s)
+    --- PASS: TestKindKnownRepairs/crashloop-bad-cmd (27.93s)
+    --- PASS: TestKindKnownRepairs/probe-port-mismatch (28.53s)
+    --- PASS: TestKindKnownRepairs/oom-killed-limit (30.72s)
+    --- PASS: TestKindKnownRepairs/image-pull-typo (34.56s)

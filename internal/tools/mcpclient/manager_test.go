@@ -166,6 +166,22 @@ servers:
 	}
 }
 
+func TestMCPRequiresReadOnlyAndExplicitAllowlist(t *testing.T) {
+	ts, _, _ := newMockPromServer(t)
+	for _, settings := range []string{"", "    read_only_only: false\n    allowed_tools: [query_instant]"} {
+		cfg := writeMCPConfig(t, "servers:\n  - name: test\n    transport: http\n    url: "+ts.URL+"/mcp\n"+settings+"\n")
+		reg := tools.NewRegistry()
+		m, err := mcpclient.NewManager(context.Background(), cfg, reg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(reg.Specs()) != 0 {
+			t.Fatal("unexpected tools without explicit read-only permission")
+		}
+		_ = m.Close()
+	}
+}
+
 func TestManagerMissingConfigIsSilentlySkipped(t *testing.T) {
 	reg := tools.NewRegistry()
 	mgr, err := mcpclient.NewManager(context.Background(), filepath.Join(t.TempDir(), "missing.yaml"), reg, nil)

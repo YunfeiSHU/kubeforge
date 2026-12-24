@@ -822,7 +822,7 @@ func TestIncidentGraphGitOpsDeliveryCreatesPRWithoutDirectApply(t *testing.T) {
 	if remediation.checkRVCalls != 0 || remediation.verifyCalls != 0 {
 		t.Fatalf("unexpected direct-apply-only calls: checkRV=%d verify=%d", remediation.checkRVCalls, remediation.verifyCalls)
 	}
-	if out2.Status != "succeeded" || !strings.Contains(out2.FinalReport, "pull/77") {
+	if out2.Status != "awaiting_merge" || !strings.Contains(out2.FinalReport, "pull/77") {
 		t.Fatalf("expected GitOps PR report, got status=%q report=%q", out2.Status, out2.FinalReport)
 	}
 	approval2, err := env.approvals.GetByID(ctx, out1.ApprovalID)

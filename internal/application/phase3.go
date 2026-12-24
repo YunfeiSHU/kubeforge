@@ -162,7 +162,10 @@ func (s *Service) ValidateManifestWithPolicies(ctx context.Context, rawYAML stri
 	if s.policies == nil {
 		return manifest.Validate(rawYAML)
 	}
-	rules, _ := s.policies.ListEnabled(ctx)
+	rules, err := s.policies.ListEnabled(ctx)
+	if err != nil {
+		return &manifest.ValidationReport{Valid: false, Findings: []manifest.Finding{{Severity: manifest.SeverityError, Rule: "policy_unavailable", Message: err.Error()}}}
+	}
 	return manifest.ValidateWithPolicies(rawYAML, rules)
 }
 

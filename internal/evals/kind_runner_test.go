@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
@@ -403,13 +404,14 @@ func TestJudgeEvaluatorMockLLMAndFallback(t *testing.T) {
 }
 
 type fakeClusterOps struct {
-	client     kubernetes.Interface
-	created    []string
-	deleted    []string
-	applied    []string
-	waitReady  int
-	waitFault  int
-	failDelete bool
+	recoveryChecks int
+	client         kubernetes.Interface
+	created        []string
+	deleted        []string
+	applied        []string
+	waitReady      int
+	waitFault      int
+	failDelete     bool
 }
 
 func (f *fakeClusterOps) CreateNamespace(_ context.Context, name string) error {
@@ -440,9 +442,17 @@ func (f *fakeClusterOps) WaitForFaultVisible(_ context.Context, _ string, _ eval
 	return nil
 }
 
+func (f *fakeClusterOps) CheckRecovery(context.Context, string, evals.ScenarioSpec) error {
+	f.recoveryChecks++
+	if f.recoveryChecks%2 == 1 {
+		return evals.ErrUnrepaired
+	}
+	return nil
+}
 func (f *fakeClusterOps) KubernetesClient() kubernetes.Interface { return f.client }
 
 type fakeIncidentRunner struct {
+	repo         *fakeApprovalFetcher
 	startCalls   int
 	resumeCalls  int
 	lastDecision agent.ApprovalDecision
@@ -452,6 +462,20 @@ type fakeIncidentRunner struct {
 
 func (f *fakeIncidentRunner) Start(_ context.Context, in agent.IncidentRunInput) (*agent.IncidentRunOutput, error) {
 	f.startCalls++
+	if f.repo != nil {
+		a := f.repo.approval
+		a.RunID = in.RunID
+		a.ClusterID = in.ClusterID
+		a.Namespace = in.Namespace
+		a.TargetKind = in.TargetKind
+		a.TargetName = in.TargetName
+		a.Status = domain.ApprovalPending
+		a.DeliveryChannel = agent.ChannelDirectApply
+		a.TargetUID = "uid"
+		a.TargetResourceVersion = "1"
+		expiry := time.Now().Add(time.Hour)
+		a.ExpiresAt = &expiry
+	}
 	if f.startOut == nil {
 		return &agent.IncidentRunOutput{
 			RunID:            in.RunID,
@@ -472,6 +496,9 @@ func (f *fakeIncidentRunner) Start(_ context.Context, in agent.IncidentRunInput)
 func (f *fakeIncidentRunner) Resume(_ context.Context, runID, _ string, decision agent.ApprovalDecision) (*agent.IncidentRunOutput, error) {
 	f.resumeCalls++
 	f.lastDecision = decision
+	if f.repo != nil && decision.Approved && f.repo.approval.Status == domain.ApprovalExecuting {
+		f.repo.approval.Status = domain.ApprovalExecuted
+	}
 	if f.resumeOut == nil {
 		return &agent.IncidentRunOutput{
 			RunID:            runID,
@@ -488,6 +515,7 @@ func (f *fakeIncidentRunner) Resume(_ context.Context, runID, _ string, decision
 			Verification:    &agent.VerifyReport{Passed: true, Summary: "steady state"},
 		}, nil
 	}
+	f.resumeOut.RunID = runID
 	return f.resumeOut, nil
 }
 
@@ -506,6 +534,14 @@ func (f *fakeApprovalFetcher) GetByID(_ context.Context, id string) (*domain.App
 	return f.approval, nil
 }
 
+func (f *fakeApprovalFetcher) TransitionStatusCAS(_ context.Context, id string, v int, from, to domain.ApprovalStatus, _ domain.ApprovalTransitionPatch) (*domain.ApprovalRequest, error) {
+	if f.approval.ID != id || f.approval.Status != from || f.approval.Version != v {
+		return nil, domain.ErrConflict
+	}
+	f.approval.Status = to
+	f.approval.Version++
+	return f.approval, nil
+}
 func compliantDeploymentManifest() string {
 	return `apiVersion: apps/v1
 kind: Deployment
@@ -578,6 +614,7 @@ func TestKindRunnerFullOrchestrationAndCleanup(t *testing.T) {
 		Action:       "apply_manifest",
 		ManifestYAML: compliantDeploymentManifest(),
 	}}
+	runner.repo = approvals
 	kr, err := evals.NewKindRunner(evals.KindRunnerConfig{
 		Runner:     runner,
 		Cluster:    cluster,
@@ -614,7 +651,6 @@ func TestKindRunnerFullOrchestrationAndCleanup(t *testing.T) {
 	}
 	assertClose(t, "KVCacheHitRatio", res.KVCacheHitRatio, 0.6)
 	assertClose(t, "CostUSD", res.CostUSD, 0.02)
-
 	if len(cluster.created) != 1 || cluster.created[0] != namespace {
 		t.Fatalf("unexpected created namespaces: %v", cluster.created)
 	}
@@ -626,6 +662,36 @@ func TestKindRunnerFullOrchestrationAndCleanup(t *testing.T) {
 	}
 	if len(cluster.applied) != 1 || cluster.applied[0] != crashloop.SetupYAML {
 		t.Fatalf("expected setup.yaml to be applied once")
+	}
+	cluster.failDelete = true
+	if failed := kr.RunScenario(ctx, crashloop, 1)[0]; failed.Passed || !strings.Contains(failed.Error, "cleanup") {
+		t.Fatal("cleanup failure ignored")
+	}
+	cluster.failDelete = false
+	for _, tc := range []struct {
+		name, status string
+		verify       *agent.VerifyReport
+	}{
+		{"failed verification", "succeeded", &agent.VerifyReport{Passed: false}},
+		{"missing verification", "succeeded", nil},
+		{"failed status", "verification_failed", &agent.VerifyReport{Passed: true}},
+		{"unstable workload", "verification_failed", &agent.VerifyReport{Passed: false, Summary: "restart observed", RestartCountDelta: 1, WarningEvents: []string{"warning"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := *runner
+			out, _ := bad.Resume(ctx, "test", "", agent.ApprovalDecision{})
+			out.Status = tc.status
+			out.Verification = tc.verify
+			runner.resumeOut = out
+			trial := kr.RunScenario(ctx, crashloop, 1)[0]
+			if tc.name == "unstable workload" && (!strings.Contains(trial.Error, "restart observed") || trial.RestartCountDelta != 1 || len(trial.WarningEvents) != 1) {
+				t.Fatal("lost verification evidence")
+			}
+			if trial.Passed {
+				t.Fatalf("false positive: %s", tc.name)
+			}
+			runner.resumeOut = nil
+		})
 	}
 }
 
@@ -684,6 +750,7 @@ spec:
             privileged: true
 `,
 	}}
+	runner.repo = approvals
 	kr, err := evals.NewKindRunner(evals.KindRunnerConfig{
 		Runner:     runner,
 		Cluster:    cluster,

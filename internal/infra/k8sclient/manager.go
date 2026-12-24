@@ -35,7 +35,8 @@ import (
 	"github.com/kubeforge/k8s-dev-agent/pkg/k8sdiff"
 )
 
-const fieldManagerName = "kubeforge-agent"
+// FieldManager is shared by the incident writer and self-managed Kind fixtures.
+const FieldManager = "kubeforge-agent"
 
 type clusterBundle struct {
 	clientset *kubernetes.Clientset
@@ -690,6 +691,7 @@ type DryRunResult struct {
 	TargetKind            string   `json:"target_kind,omitempty"`
 	TargetName            string   `json:"target_name,omitempty"`
 	TargetNamespace       string   `json:"target_namespace,omitempty"`
+	TargetUID             string   `json:"target_uid,omitempty"`
 	TargetResourceVersion string   `json:"target_resource_version,omitempty"`
 	GitOpsManagedBy       string   `json:"gitops_managed_by,omitempty"`
 }
@@ -700,16 +702,54 @@ func (m *Manager) DryRunAndDiff(ctx context.Context, c *domain.Cluster, defaultN
 	if err != nil {
 		return nil, err
 	}
-	return m.applyInternal(ctx, b, c, defaultNamespace, rawYAML, true, false)
+	return m.applyInternal(ctx, b, c, defaultNamespace, rawYAML, true, false, nil)
 }
 
-// ApplyManifest executes a real Server-Side Apply after L2 human approval (force=false by default to avoid stealing field ownership).
-func (m *Manager) ApplyManifest(ctx context.Context, c *domain.Cluster, defaultNamespace, rawYAML string) (*DryRunResult, error) {
-	return m.ApplyManifestWithOptions(ctx, c, defaultNamespace, rawYAML, false)
+func claimed(a *domain.ApprovalRequest) bool {
+	return a != nil && (a.Status == domain.ApprovalExecuting || a.Status == domain.ApprovalApproved || a.Status == domain.ApprovalExecuted && a.RollbackStatus == "rolling_back")
 }
 
-// ApplyManifestWithOptions executes Server-Side Apply with explicit force-conflicts control.
-func (m *Manager) ApplyManifestWithOptions(ctx context.Context, c *domain.Cluster, defaultNamespace, rawYAML string, forceConflicts bool) (*DryRunResult, error) {
+func (m *Manager) CheckPRTarget(ctx context.Context, c *domain.Cluster, a *domain.ApprovalRequest) error {
+	if !claimed(a) ||
+		c == nil ||
+		c.ReadOnly ||
+		c.Environment == domain.EnvProd && !m.allowProdWrite ||
+		a.ClusterID != c.ID ||
+		a.DeliveryChannel != "gitops_pr" ||
+		a.TargetUID == "" ||
+		a.TargetResourceVersion == "" {
+		return domain.ErrForbidden
+	}
+	if err := manifest.CheckTarget(a.ManifestYAML, a.Namespace, a.TargetKind, a.TargetName); err != nil {
+		return err
+	}
+	dry, err := m.DryRunDiffWithMetadata(ctx, c, a.Namespace, a.ManifestYAML)
+	if err != nil {
+		return err
+	}
+	if dry.TargetUID != a.TargetUID || dry.TargetNamespace != a.Namespace || dry.TargetResourceVersion != a.TargetResourceVersion {
+		return domain.ErrConflict
+	}
+	return nil
+}
+
+func (m *Manager) ApplyApproved(ctx context.Context, c *domain.Cluster, a *domain.ApprovalRequest) (*DryRunResult, error) {
+	if !claimed(a) ||
+		c == nil ||
+		c.ID != a.ClusterID ||
+		a.TargetUID == "" ||
+		a.TargetResourceVersion == "" ||
+		a.DeliveryChannel != "direct_apply" ||
+		a.GitOpsManagedBy != "" ||
+		strings.EqualFold(c.DeliveryMode, "gitops_pr") {
+		return nil, fmt.Errorf("%w: invalid direct apply binding", domain.ErrForbidden)
+	}
+	if err := manifest.CheckTarget(a.ManifestYAML, a.Namespace, a.TargetKind, a.TargetName); err != nil {
+		return nil, err
+	}
+	return m.applyChecked(ctx, c, a.Namespace, a.ManifestYAML, false, a)
+}
+func (m *Manager) applyChecked(ctx context.Context, c *domain.Cluster, defaultNamespace, rawYAML string, forceConflicts bool, approved *domain.ApprovalRequest) (*DryRunResult, error) {
 	if c.ReadOnly {
 		return nil, fmt.Errorf("%w: cluster %q is configured as read-only", domain.ErrForbidden, c.Name)
 	}
@@ -720,10 +760,10 @@ func (m *Manager) ApplyManifestWithOptions(ctx context.Context, c *domain.Cluste
 	if err != nil {
 		return nil, err
 	}
-	return m.applyInternal(ctx, b, c, defaultNamespace, rawYAML, false, forceConflicts)
+	return m.applyInternal(ctx, b, c, defaultNamespace, rawYAML, false, forceConflicts, approved)
 }
 
-func (m *Manager) applyInternal(ctx context.Context, b *clusterBundle, c *domain.Cluster, defaultNamespace, rawYAML string, dryRun, forceConflicts bool) (*DryRunResult, error) {
+func (m *Manager) applyInternal(ctx context.Context, b *clusterBundle, c *domain.Cluster, defaultNamespace, rawYAML string, dryRun, forceConflicts bool, approved *domain.ApprovalRequest) (*DryRunResult, error) {
 	docs, err := manifest.SplitYAMLDocuments(rawYAML)
 	if err != nil {
 		return nil, err
@@ -775,6 +815,7 @@ func (m *Manager) applyInternal(ctx context.Context, b *clusterBundle, c *domain
 		existing, getErr := dr.Get(ctx, obj.GetName(), metav1.GetOptions{})
 		if getErr == nil && existing != nil {
 			prevDocs = append(prevDocs, sanitizeForDiff(existing))
+			res.TargetUID = string(existing.GetUID())
 			res.TargetResourceVersion = existing.GetResourceVersion()
 			if owner := DetectGitOpsOwner(existing); owner != "" {
 				res.GitOpsManagedBy = owner
@@ -791,13 +832,25 @@ func (m *Manager) applyInternal(ctx context.Context, b *clusterBundle, c *domain
 		res.TargetName = obj.GetName()
 		res.TargetNamespace = targetNS
 
+		if approved != nil {
+			if targetNS != approved.Namespace ||
+				mapping.Scope.Name() != meta.RESTScopeNameNamespace ||
+				res.GitOpsManagedBy != "" ||
+				DetectGitOpsOwner(&obj) != "" ||
+				res.TargetUID != approved.TargetUID ||
+				res.TargetResourceVersion != approved.TargetResourceVersion {
+				return nil, fmt.Errorf("%w: target changed since approval", domain.ErrConflict)
+			}
+			obj.SetResourceVersion(approved.TargetResourceVersion)
+			obj.SetUID(existing.GetUID())
+		}
 		patchBytes, err := json.Marshal(&obj)
 		if err != nil {
 			return nil, err
 		}
 		force := forceConflicts
 		patchOpts := metav1.PatchOptions{
-			FieldManager: fieldManagerName,
+			FieldManager: FieldManager,
 			Force:        &force,
 		}
 		if dryRun {

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	sigsyaml "sigs.k8s.io/yaml"
 
@@ -255,6 +254,14 @@ func (a *IncidentRuntimeAdapter) Execute(ctx context.Context, in agent.IncidentR
 
 func (a *IncidentRuntimeAdapter) Validate(ctx context.Context, req agent.RemediationCheckInput) (*manifest.ValidationReport, error) {
 	proposal := req.Proposal
+	if proposal.Action != "apply_manifest" && proposal.Action != "rollout_undo" {
+		return nil, fmt.Errorf("unsupported remediation action")
+	}
+	if req.Run.Namespace != "" && proposal.Namespace != req.Run.Namespace ||
+		req.Run.TargetKind != "" && !strings.EqualFold(proposal.TargetKind, req.Run.TargetKind) ||
+		req.Run.TargetName != "" && proposal.TargetName != req.Run.TargetName {
+		return nil, fmt.Errorf("proposal differs from run target")
+	}
 	if strings.EqualFold(strings.TrimSpace(proposal.Action), "rollout_undo") && strings.TrimSpace(proposal.ManifestYAML) == "" {
 		report := &manifest.ValidationReport{Valid: true}
 		kind := firstNonEmpty(proposal.TargetKind, req.Run.TargetKind)
@@ -270,9 +277,15 @@ func (a *IncidentRuntimeAdapter) Validate(ctx context.Context, req agent.Remedia
 		}
 		return report, nil
 	}
-	var rules []*domain.PolicyRule
-	if a.policies != nil {
-		rules, _ = a.policies.ListEnabled(ctx)
+	if err := manifest.CheckTarget(proposal.ManifestYAML, proposal.Namespace, proposal.TargetKind, proposal.TargetName); err != nil {
+		return nil, err
+	}
+	if a.policies == nil {
+		return nil, fmt.Errorf("policy repository unavailable")
+	}
+	rules, err := a.policies.ListEnabled(ctx)
+	if err != nil {
+		return nil, err
 	}
 	return manifest.ValidateWithPolicies(proposal.ManifestYAML, rules), nil
 }
@@ -284,44 +297,40 @@ func (a *IncidentRuntimeAdapter) DryRunDiff(ctx context.Context, req agent.Remed
 		return nil, err
 	}
 	ns := firstNonEmpty(proposal.Namespace, req.Run.Namespace, cluster.Namespace, "default")
-	if strings.EqualFold(strings.TrimSpace(proposal.Action), "rollout_undo") && strings.TrimSpace(proposal.ManifestYAML) == "" {
-		kind := firstNonEmpty(proposal.TargetKind, req.Run.TargetKind, "Deployment")
-		name := firstNonEmpty(proposal.TargetName, req.Run.TargetName)
-		res := &agent.DryRunResult{
-			TargetKind: kind,
-			TargetName: name,
-		}
-		if a.k8sMgr != nil && name != "" {
-			if yamlText, err := a.k8sMgr.GetResourceYAML(ctx, cluster, kind, name, ns); err == nil {
-				res.PreviousYAML = k8sclient.StripNoisyManifestFields(yamlText)
-				var obj unstructured.Unstructured
-				if err := sigsyaml.Unmarshal([]byte(res.PreviousYAML), &obj.Object); err == nil {
-					if owner := k8sclient.DetectGitOpsOwner(&obj); owner != "" {
-						res.DeliveryChannel = agent.ChannelGitOpsPR
-					}
-				}
-			}
-			if rv, err := a.k8sMgr.GetResourceVersion(ctx, cluster, kind, ns, name); err == nil {
-				res.TargetResourceVersion = rv
-			}
-		}
-		if res.DeliveryChannel == "" {
-			res.DeliveryChannel = resolveAdapterChannel(cluster, "")
-		}
-		return res, nil
-	}
 	if a.k8sMgr == nil {
-		return nil, fmt.Errorf("k8s manager not configured")
+		return nil, fmt.Errorf("missing k8s manager")
+	}
+	if proposal.Action == "rollout_undo" {
+		if proposal.ManifestYAML != "" {
+			return nil, fmt.Errorf("undo requires a revision, not a supplied manifest")
+		}
+		proposal.ManifestYAML, err = a.k8sMgr.UndoManifest(ctx, cluster, proposal.TargetKind, ns, proposal.TargetName, proposal.RollbackToRevision)
+		if err != nil {
+			return nil, err
+		}
+		req.Proposal = proposal
+		report, err := a.Validate(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		if !report.Valid {
+			return nil, fmt.Errorf("undo blocked: %s", report.SummaryText())
+		}
 	}
 	dry, err := a.k8sMgr.DryRunDiffWithMetadata(ctx, cluster, ns, proposal.ManifestYAML)
 	if err != nil {
 		return nil, err
 	}
-	if dry == nil {
-		return &agent.DryRunResult{}, nil
+	if dry == nil ||
+		dry.TargetUID == "" ||
+		dry.TargetResourceVersion == "" ||
+		dry.TargetNamespace != ns ||
+		dry.TargetName != proposal.TargetName ||
+		!strings.EqualFold(dry.TargetKind, proposal.TargetKind) {
+		return nil, fmt.Errorf("dry run requires the existing approved target")
 	}
 	return &agent.DryRunResult{
-		PreviousYAML:          dry.PreviousYAML,
+		PreparedManifest: proposal.ManifestYAML, TargetUID: dry.TargetUID, PreviousYAML: dry.PreviousYAML,
 		ProjectedYAML:         dry.ProjectedYAML,
 		UnifiedDiff:           dry.UnifiedDiff,
 		TargetKind:            dry.TargetKind,
@@ -358,8 +367,11 @@ func (a *IncidentRuntimeAdapter) DirectApply(ctx context.Context, in agent.Incid
 	if err != nil {
 		return "", err
 	}
-	ns := firstNonEmpty(proposal.Namespace, in.Namespace, cluster.Namespace, "default")
-	res, err := a.k8sMgr.ApplyManifestWithOptions(ctx, cluster, ns, proposal.ManifestYAML, false)
+	bound, err := a.boundApproval(ctx, in, proposal, cluster)
+	if err != nil {
+		return "", err
+	}
+	res, err := a.k8sMgr.ApplyApproved(ctx, cluster, bound)
 	if err != nil {
 		return "", err
 	}
@@ -369,15 +381,43 @@ func (a *IncidentRuntimeAdapter) DirectApply(ctx context.Context, in agent.Incid
 	return strings.Join(res.Messages, "\n"), nil
 }
 
-func (a *IncidentRuntimeAdapter) RolloutUndo(ctx context.Context, in agent.IncidentRunInput, proposal *agent.RemediationProposal) (string, error) {
-	cluster, err := a.resolveCluster(ctx, in.ClusterID)
-	if err != nil {
-		return "", err
+func (a *IncidentRuntimeAdapter) RolloutUndo(ctx context.Context, in agent.IncidentRunInput, p *agent.RemediationProposal) (string, error) {
+	return a.DirectApply(ctx, in, p)
+}
+
+func (a *IncidentRuntimeAdapter) boundApproval(ctx context.Context, in agent.IncidentRunInput, p *agent.RemediationProposal, c *domain.Cluster) (*domain.ApprovalRequest, error) {
+	if a.approvals == nil || p.ApprovalID == "" || c.ID != in.ClusterID {
+		return nil, domain.ErrForbidden
 	}
-	kind := firstNonEmpty(proposal.TargetKind, in.TargetKind, "Deployment")
-	ns := firstNonEmpty(proposal.Namespace, in.Namespace, cluster.Namespace, "default")
-	name := firstNonEmpty(proposal.TargetName, in.TargetName)
-	return a.k8sMgr.RolloutUndo(ctx, cluster, kind, ns, name)
+	b, err := a.approvals.GetByID(ctx, p.ApprovalID)
+	if err != nil {
+		return nil, err
+	}
+	if b == nil ||
+		b.Status != domain.ApprovalExecuting ||
+		b.ExpiresAt == nil ||
+		!time.Now().Before(*b.ExpiresAt) ||
+		b.RunID != in.RunID ||
+		b.ClusterID != c.ID ||
+		b.TargetUID == "" ||
+		b.TargetUID != p.TargetUID ||
+		b.TargetResourceVersion != p.TargetResourceVersion ||
+		b.Action != p.Action ||
+		b.Namespace != p.Namespace ||
+		b.TargetKind != p.TargetKind ||
+		b.TargetName != p.TargetName ||
+		b.ManifestYAML != p.ManifestYAML ||
+		b.DeliveryChannel != p.DeliveryChannel {
+		return nil, fmt.Errorf("%w: approval and checkpoint mismatch", domain.ErrForbidden)
+	}
+	report, err := a.Validate(ctx, agent.RemediationCheckInput{Run: in, Proposal: *p})
+	if err != nil {
+		return nil, err
+	}
+	if !report.Valid {
+		return nil, fmt.Errorf("%w: %s", domain.ErrForbidden, report.SummaryText())
+	}
+	return b, nil
 }
 
 func (a *IncidentRuntimeAdapter) CreateGitOpsPR(ctx context.Context, in agent.IncidentRunInput, proposal *agent.RemediationProposal) (string, error) {
@@ -388,10 +428,14 @@ func (a *IncidentRuntimeAdapter) CreateGitOpsPR(ctx context.Context, in agent.In
 	if err != nil {
 		return "", err
 	}
-	approvalID := proposal.ApprovalID
-	if approvalID == "" {
-		approvalID = uuid.NewString()
+	bound, err := a.boundApproval(ctx, in, proposal, cluster)
+	if err != nil {
+		return "", err
 	}
+	if err := a.k8sMgr.CheckPRTarget(ctx, cluster, bound); err != nil {
+		return "", err
+	}
+	approvalID := bound.ID
 	ns := firstNonEmpty(proposal.Namespace, in.Namespace, cluster.Namespace, "default")
 	req := &domain.ApprovalRequest{
 		ID:              approvalID,

@@ -515,6 +515,55 @@ func TestIncidentInterruptConcurrentApproveOnlyOneWinsAndResumes(t *testing.T) {
 	}
 }
 
+func TestRollbackClaimAndForbiddenStates(t *testing.T) {
+	env := setupIncidentTestEnv(t, &mockIncidentRunner{})
+	ctx := context.Background()
+	var writes atomic.Int32
+	env.svc.SetRollbackExecutor(rollbackFunc(func(context.Context, *domain.ApprovalRequest) (string, error) {
+		writes.Add(1)
+		return "ok", nil
+	}))
+	base := domain.ApprovalRequest{ID: "rollback-concurrent", SessionID: "test", Namespace: "default", Status: domain.ApprovalExecuted, DeliveryChannel: agent.ChannelDirectApply, TargetKind: "Service", TargetName: "web", PreviousYAML: "apiVersion: v1\nkind: Service\nmetadata: {name: web}"}
+	for i, change := range []func(*domain.ApprovalRequest){
+		func(a *domain.ApprovalRequest) { a.Status = domain.ApprovalPending },
+		func(a *domain.ApprovalRequest) { a.Status = domain.ApprovalRejected },
+		func(a *domain.ApprovalRequest) { a.Status = domain.ApprovalExpired },
+		func(a *domain.ApprovalRequest) { a.DeliveryChannel = agent.ChannelGitOpsPR },
+		func(a *domain.ApprovalRequest) { a.TargetName = "another" },
+	} {
+		a := base
+		a.ID = fmt.Sprintf("blocked-%d", i)
+		change(&a)
+		if err := env.approvalRepo.Create(ctx, &a); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.svc.RollbackApproval(ctx, a.ID, "test"); err == nil {
+			t.Fatal("forbidden rollback accepted")
+		}
+	}
+	if writes.Load() != 0 {
+		t.Fatal("blocked rollback caused write")
+	}
+	if err := env.approvalRepo.Create(ctx, &base); err != nil {
+		t.Fatal(err)
+	}
+	var successes atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := env.svc.RollbackApproval(ctx, base.ID, "test"); err == nil {
+				successes.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if writes.Load() != 1 || successes.Load() != 1 {
+		t.Fatalf("writes=%d success=%d", writes.Load(), successes.Load())
+	}
+}
+
 func TestIncidentApprovalRollbackWritesStatusAndAudit(t *testing.T) {
 	ctx := context.Background()
 	runner := &mockIncidentRunner{}

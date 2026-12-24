@@ -87,11 +87,13 @@ type RemediationCheckInput struct {
 
 // DryRunResult contains the server-side dry-run diff and resourceVersion anchor.
 type DryRunResult struct {
+	PreparedManifest      string
 	PreviousYAML          string
 	ProjectedYAML         string
 	UnifiedDiff           string
 	TargetKind            string
 	TargetName            string
+	TargetUID             string
 	TargetResourceVersion string
 	DeliveryChannel       string
 	ValidationNotes       string

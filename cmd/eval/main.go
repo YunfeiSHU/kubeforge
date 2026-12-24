@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -37,29 +39,37 @@ type cliOptions struct {
 	kubeContext  string
 	outputMD     string
 	outputJSON   string
+	fromHost     bool
 	dryRun       bool
 	configPath   string
 }
+
+var errTrialFailed = errors.New("one or more evaluation trials failed")
 
 func main() {
 	var opts cliOptions
 	flag.StringVar(&opts.scenariosDir, "scenarios-dir", "evals/scenarios", "directory containing declarative Kind fault scenarios")
 	flag.StringVar(&opts.scenario, "scenario", "all", "scenario id to run, comma-separated ids, or 'all'")
 	flag.IntVar(&opts.repeat, "repeat", 1, "number of repeated trials per scenario (use 3 for Pass@1 / Pass^3)")
-	flag.StringVar(&opts.kubeconfig, "kubeconfig", "", "path to kubeconfig (defaults to KUBECONFIG or ~/.kube/config)")
+	flag.StringVar(&opts.kubeconfig, "kubeconfig", "", "explicit kubeconfig for local Kind identity verification")
 	flag.StringVar(&opts.kubeContext, "context", "", "kubeconfig context to use")
 	flag.StringVar(&opts.outputMD, "output-md", "", "optional path to write Markdown benchmark report")
 	flag.StringVar(&opts.outputJSON, "output-json", "", "optional path to write JSON benchmark report")
 	flag.BoolVar(&opts.dryRun, "dry-run", false, "validate scenarios and print the execution plan without connecting to a cluster")
 	flag.StringVar(&opts.configPath, "config", "", "path to config.yaml")
+	flag.BoolVar(&opts.fromHost, "kind-export-stdin", false, "read local kind get kubeconfig output from stdin and verify control plane identity")
 	flag.Parse()
 
 	if opts.repeat <= 0 {
-		opts.repeat = 1
+		fmt.Fprintln(os.Stderr, "repeat must be positive")
+		os.Exit(2)
 	}
 	if err := run(opts); err != nil {
 		fmt.Fprintf(os.Stderr, "eval failed: %v\n", err)
-		os.Exit(1)
+		if errors.Is(err, errTrialFailed) {
+			os.Exit(1)
+		}
+		os.Exit(2)
 	}
 }
 
@@ -86,17 +96,22 @@ func run(opts cliOptions) error {
 	}
 
 	runner, err := evals.NewKindRunner(evals.KindRunnerConfig{
-		Runner:    runtime.incidentRunner,
-		Cluster:   runtime.clusterOps,
-		Approvals: runtime.approvalRepo,
-		Judge:     evals.NewJudgeEvaluator(runtime.judgeProvider),
-		ClusterID: evalClusterID,
+		Runner:       runtime.incidentRunner,
+		Cluster:      runtime.clusterOps,
+		Approvals:    runtime.approvalRepo,
+		Judge:        evals.NewJudgeEvaluator(runtime.judgeProvider),
+		ClusterID:    evalClusterID,
+		PrepareAgent: runtime.prepareAgent,
 	})
 	if err != nil {
 		return err
 	}
 
 	report := runner.Run(ctx, selected, opts.repeat)
+	return writeReport(opts, report, len(selected)*opts.repeat)
+}
+
+func writeReport(opts cliOptions, report *evals.BenchmarkReport, expected int) error {
 	report.ScenariosDir = opts.scenariosDir
 	md := report.Markdown()
 	fmt.Fprint(os.Stdout, md)
@@ -114,6 +129,9 @@ func run(opts cliOptions) error {
 		if err := writeOutputFile(opts.outputJSON, raw); err != nil {
 			return err
 		}
+	}
+	if expected <= 0 || len(report.Results) != expected || report.Stats.PassedTrials != len(report.Results) {
+		return errTrialFailed
 	}
 	return nil
 }
@@ -185,6 +203,7 @@ func printExecutionPlan(w *os.File, scenarios []evals.ScenarioSpec, opts cliOpti
 }
 
 type evalRuntime struct {
+	prepareAgent   func(context.Context, string, evals.ScenarioSpec) (string, error)
 	incidentRunner evals.IncidentRunner
 	clusterOps     evals.ClusterOps
 	approvalRepo   *persistence.ApprovalRepo
@@ -197,12 +216,11 @@ func buildEvalRuntime(ctx context.Context, opts cliOptions) (*evalRuntime, error
 		return nil, fmt.Errorf("load config: %w", err)
 	}
 
-	kubeconfigPath := resolveKubeconfigPath(opts.kubeconfig)
-	kubeconfigBytes, err := os.ReadFile(kubeconfigPath)
-	if err != nil {
-		return nil, fmt.Errorf("read kubeconfig %q: %w", kubeconfigPath, err)
+	var export io.Reader
+	if opts.fromHost {
+		export = os.Stdin
 	}
-	clusterOps, err := evals.NewKubectlClusterOps(kubeconfigPath, opts.kubeContext)
+	clusterOps, err := evals.KindClusterFromExport(opts.kubeconfig, opts.kubeContext, export)
 	if err != nil {
 		return nil, err
 	}
@@ -236,29 +254,19 @@ func buildEvalRuntime(ctx context.Context, opts cliOptions) (*evalRuntime, error
 	}
 
 	cipher := crypto.NewCipher(cfg.Security.EncryptionKey)
-	encryptedKubeconfig, err := cipher.Encrypt(string(kubeconfigBytes))
-	if err != nil {
-		return nil, fmt.Errorf("encrypt kubeconfig: %w", err)
+	prepareAgent := func(ctx context.Context, ns string, s evals.ScenarioSpec) (string, error) {
+		raw, err := clusterOps.AgentConfig(ctx, ns, s)
+		if err != nil {
+			return "", err
+		}
+		encrypted, err := cipher.Encrypt(string(raw))
+		if err != nil {
+			return "", err
+		}
+		now := time.Now().UTC()
+		c := &domain.Cluster{ID: ns, Name: ns, Environment: domain.EnvDev, Source: "kubeconfig", ContextName: opts.kubeContext, Namespace: ns, KubeconfigEnc: encrypted, DeliveryMode: agent.ChannelDirectApply, CreatedAt: now, UpdatedAt: now}
+		return ns, clusterRepo.Create(ctx, c)
 	}
-	now := time.Now().UTC()
-	cluster := &domain.Cluster{
-		ID:            evalClusterID,
-		Name:          "kind-eval-cluster",
-		Environment:   domain.EnvDev,
-		Source:        "kubeconfig",
-		ContextName:   opts.kubeContext,
-		ServerURL:     "",
-		Namespace:     "default",
-		KubeconfigEnc: encryptedKubeconfig,
-		ReadOnly:      false,
-		DeliveryMode:  agent.ChannelDirectApply,
-		CreatedAt:     now,
-		UpdatedAt:     now,
-	}
-	if err := clusterRepo.Create(ctx, cluster); err != nil {
-		return nil, fmt.Errorf("register eval cluster: %w", err)
-	}
-
 	k8sMgr := k8sclient.NewManager(cipher, cfg.Security.AllowProdWrite)
 	provider := llm.NewProvider(cfg.LLM)
 	registry := tools.NewRegistry()
@@ -305,30 +313,12 @@ func buildEvalRuntime(ctx context.Context, opts cliOptions) (*evalRuntime, error
 		judgeProvider = nil
 	}
 	return &evalRuntime{
+		prepareAgent:   prepareAgent,
 		incidentRunner: incidentRunner,
 		clusterOps:     clusterOps,
 		approvalRepo:   &approvalRepo,
 		judgeProvider:  judgeProvider,
 	}, nil
-}
-
-func resolveKubeconfigPath(explicit string) string {
-	if strings.TrimSpace(explicit) != "" {
-		return explicit
-	}
-	if env := strings.TrimSpace(os.Getenv("KUBECONFIG")); env != "" {
-		parts := filepath.SplitList(env)
-		for _, part := range parts {
-			if strings.TrimSpace(part) != "" {
-				return part
-			}
-		}
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return filepath.Join(".kube", "config")
-	}
-	return filepath.Join(home, ".kube", "config")
 }
 
 func writeOutputFile(path string, data []byte) error {

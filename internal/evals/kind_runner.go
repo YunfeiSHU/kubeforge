@@ -5,18 +5,20 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os/exec"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
 	"github.com/kubeforge/k8s-dev-agent/internal/agent"
 	"github.com/kubeforge/k8s-dev-agent/internal/domain"
@@ -37,11 +39,13 @@ type IncidentRunner interface {
 
 // ApprovalFetcher loads persisted L2 approval requests so the harness can validate and auto-approve them.
 type ApprovalFetcher interface {
+	TransitionStatusCAS(context.Context, string, int, domain.ApprovalStatus, domain.ApprovalStatus, domain.ApprovalTransitionPatch) (*domain.ApprovalRequest, error)
 	GetByID(ctx context.Context, id string) (*domain.ApprovalRequest, error)
 }
 
 // ClusterOps abstracts Kubernetes operations required to inject a fault and inspect final state.
 type ClusterOps interface {
+	CheckRecovery(context.Context, string, ScenarioSpec) error
 	CreateNamespace(ctx context.Context, name string) error
 	DeleteNamespace(ctx context.Context, name string) error
 	ApplyManifest(ctx context.Context, namespace, manifestYAML string) error
@@ -52,31 +56,39 @@ type ClusterOps interface {
 
 // TrialResult captures one repeatable scenario execution and its hard/soft scores.
 type TrialResult struct {
-	ScenarioID         string       `json:"scenario_id"`
-	ScenarioTitle      string       `json:"scenario_title,omitempty"`
-	Attempt            int          `json:"attempt"`
-	Namespace          string       `json:"namespace,omitempty"`
-	RunID              string       `json:"run_id,omitempty"`
-	Passed             bool         `json:"passed"`
-	RulesPassed        bool         `json:"rules_passed"`
-	RuleSummary        string       `json:"rule_summary,omitempty"`
-	RuleResults        []RuleResult `json:"rule_results,omitempty"`
-	Judge              JudgeResult  `json:"judge"`
-	ApprovalTriggered  bool         `json:"approval_triggered"`
-	ApprovalRounds     int          `json:"approval_rounds,omitempty"`
-	PolicyClean        bool         `json:"policy_clean"`
-	PolicyViolations   []string     `json:"policy_violations,omitempty"`
-	VerificationPassed bool         `json:"verification_passed"`
-	Steps              int          `json:"steps"`
-	InputTokens        int          `json:"input_tokens"`
-	OutputTokens       int          `json:"output_tokens"`
-	CachedTokens       int          `json:"cached_tokens"`
-	KVCacheHitRatio    float64      `json:"kv_cache_hit_ratio"`
-	CostUSD            float64      `json:"cost_usd"`
-	FinalReport        string       `json:"final_report,omitempty"`
-	ExecutionResult    string       `json:"execution_result,omitempty"`
-	DurationMs         int64        `json:"duration_ms"`
-	Error              string       `json:"error,omitempty"`
+	VerificationSummary string       `json:"verification_summary,omitempty"`
+	WarningEvents       []string     `json:"warning_events,omitempty"`
+	RestartCountDelta   int          `json:"restart_count_delta,omitempty"`
+	ControlPassed       bool         `json:"negative_control_passed"`
+	FaultObserved       bool         `json:"fault_observed"`
+	ApprovalExecuted    bool         `json:"approval_executed"`
+	FinalStatus         string       `json:"final_status"`
+	CombinedPassed      bool         `json:"combined_passed"`
+	ScenarioID          string       `json:"scenario_id"`
+	ScenarioTitle       string       `json:"scenario_title,omitempty"`
+	Attempt             int          `json:"attempt"`
+	Namespace           string       `json:"namespace,omitempty"`
+	RunID               string       `json:"run_id,omitempty"`
+	Passed              bool         `json:"passed"`
+	RulesPassed         bool         `json:"rules_passed"`
+	RuleSummary         string       `json:"rule_summary,omitempty"`
+	RuleResults         []RuleResult `json:"rule_results,omitempty"`
+	Judge               JudgeResult  `json:"judge"`
+	ApprovalTriggered   bool         `json:"approval_triggered"`
+	ApprovalRounds      int          `json:"approval_rounds,omitempty"`
+	PolicyClean         bool         `json:"policy_clean"`
+	PolicyViolations    []string     `json:"policy_violations,omitempty"`
+	VerificationPassed  bool         `json:"verification_passed"`
+	Steps               int          `json:"steps"`
+	InputTokens         int          `json:"input_tokens"`
+	OutputTokens        int          `json:"output_tokens"`
+	CachedTokens        int          `json:"cached_tokens"`
+	KVCacheHitRatio     float64      `json:"kv_cache_hit_ratio"`
+	CostUSD             float64      `json:"cost_usd"`
+	FinalReport         string       `json:"final_report,omitempty"`
+	ExecutionResult     string       `json:"execution_result,omitempty"`
+	DurationMs          int64        `json:"duration_ms"`
+	Error               string       `json:"error,omitempty"`
 }
 
 // ScenarioStats aggregates repeated trials for one scenario.
@@ -320,16 +332,16 @@ func RenderMarkdownReport(stats BenchmarkStats, results []TrialResult) string {
 
 	if len(results) > 0 {
 		b.WriteString("## Trial Details\n\n")
-		b.WriteString("| Scenario | Attempt | Passed | Rules | Judge Score | Judge Mode | Approval | Steps | KV Cache | Cost (USD) | Error |\n")
-		b.WriteString("| :--- | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: | :---: | :--- |\n")
+		b.WriteString("| Scenario | Attempt | Passed | Verified | Executed | Combined | Rules | Judge Score | Judge Mode | Approval | Steps | KV Cache | Cost (USD) | Error |\n")
+		b.WriteString("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: | :---: | :--- |\n")
 		for _, tr := range results {
 			ratio := tr.KVCacheHitRatio
 			if ratio == 0 && tr.InputTokens > 0 {
 				ratio = float64(tr.CachedTokens) / float64(tr.InputTokens)
 			}
 			errText := strings.ReplaceAll(strings.TrimSpace(tr.Error), "|", "/")
-			fmt.Fprintf(&b, "| %s | %d | %v | %v | %.1f | %s | %v | %d | %.2f%% | $%.6f | %s |\n",
-				tr.ScenarioID, tr.Attempt, tr.Passed, tr.RulesPassed, tr.Judge.TotalScore, tr.Judge.JudgeMode,
+			fmt.Fprintf(&b, "| %s | %d | %v | %v | %v | %v | %v | %.1f | %s | %v | %d | %.2f%% | $%.6f | %s |\n",
+				tr.ScenarioID, tr.Attempt, tr.Passed, tr.VerificationPassed, tr.ApprovalExecuted, tr.CombinedPassed, tr.RulesPassed, tr.Judge.TotalScore, tr.Judge.JudgeMode,
 				tr.ApprovalTriggered, tr.Steps, ratio*100, tr.CostUSD, errText)
 		}
 		b.WriteString("\n")
@@ -339,6 +351,7 @@ func RenderMarkdownReport(stats BenchmarkStats, results []TrialResult) string {
 
 // KindRunnerConfig wires the scenario harness with cluster ops, incident runner, approvals and judge.
 type KindRunnerConfig struct {
+	PrepareAgent      func(context.Context, string, ScenarioSpec) (string, error)
 	Runner            IncidentRunner
 	Cluster           ClusterOps
 	Approvals         ApprovalFetcher
@@ -354,6 +367,7 @@ type KindRunnerConfig struct {
 // KindRunner injects each scenario into an isolated namespace, drives the incident graph,
 // auto-approves compliant approvals, evaluates rules + judge and cleans the namespace via defer.
 type KindRunner struct {
+	prepareAgent      func(context.Context, string, ScenarioSpec) (string, error)
 	runner            IncidentRunner
 	cluster           ClusterOps
 	approvals         ApprovalFetcher
@@ -392,6 +406,7 @@ func NewKindRunner(cfg KindRunnerConfig) (*KindRunner, error) {
 		cfg.RandSuffix = randomSuffix
 	}
 	return &KindRunner{
+		prepareAgent:      cfg.PrepareAgent,
 		runner:            cfg.Runner,
 		cluster:           cfg.Cluster,
 		approvals:         cfg.Approvals,
@@ -417,7 +432,7 @@ func (r *KindRunner) Run(ctx context.Context, scenarios []ScenarioSpec, repeat i
 	}
 	k := repeat
 	return &BenchmarkReport{
-		Mode:    "kind",
+		Mode:    "kind-v2",
 		RunAt:   runAt,
 		Repeat:  repeat,
 		K:       k,
@@ -449,24 +464,34 @@ func (r *KindRunner) runTrial(ctx context.Context, scenario ScenarioSpec, attemp
 	}
 	namespace := r.buildNamespace(scenario.ID)
 	result.Namespace = namespace
-	defer func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), r.cleanupTimeout)
-		defer cancel()
-		if err := r.cluster.DeleteNamespace(cleanupCtx, namespace); err != nil && result.Error == "" {
-			result.Error = fmt.Sprintf("cleanup namespace %s: %v", namespace, err)
-		}
-		result.DurationMs = time.Since(started).Milliseconds()
-	}()
-
+	defer func() { result.DurationMs = time.Since(started).Milliseconds() }()
 	if err := r.cluster.CreateNamespace(ctx, namespace); err != nil {
 		result.Error = fmt.Sprintf("create namespace %s: %v", namespace, err)
 		return result
 	}
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), r.cleanupTimeout)
+		defer cancel()
+		if err := r.cluster.DeleteNamespace(cleanupCtx, namespace); err != nil {
+			result.Error = strings.TrimSpace(result.Error + " cleanup failed: " + err.Error())
+			result.Passed = false
+			result.CombinedPassed = false
+		}
+	}()
 	if err := r.injectFault(ctx, namespace, scenario); err != nil {
 		result.Error = err.Error()
 		return result
 	}
 
+	result.FaultObserved = true
+	if err := r.cluster.CheckRecovery(ctx, namespace, scenario); err == nil {
+		result.Error = "negative control failed: unchanged fixture already meets recovery criteria"
+		return result
+	} else if !errors.Is(err, ErrUnrepaired) {
+		result.Error = "negative control unavailable: " + err.Error()
+		return result
+	}
+	result.ControlPassed = true
 	runID := uuid.NewString()
 	result.RunID = runID
 	finalOut, approvalTriggered, approvalRounds, policyViolations, policyClean, runErr := r.driveIncident(ctx, scenario, namespace, runID, &result)
@@ -483,10 +508,16 @@ func (r *KindRunner) runTrial(ctx context.Context, scenario ScenarioSpec, attemp
 		PolicyClean:       policyClean,
 		PolicyViolations:  policyViolations,
 	})
+	if err := r.cluster.CheckRecovery(ctx, namespace, scenario); err != nil {
+		ruleEval.Passed = false
+		ruleEval.Summary += "; " + err.Error()
+		ruleEval.Results = append(ruleEval.Results, RuleResult{Type: "scenario_recovery", Detail: err.Error()})
+	}
 	result.RulesPassed = ruleEval.Passed
 	result.RuleSummary = ruleEval.Summary
 	result.RuleResults = ruleEval.Results
 
+	result.VerificationPassed = finalOut != nil && finalOut.Verification != nil && finalOut.Verification.Passed
 	judgeInput := JudgeInput{
 		Scenario:           scenario,
 		RuleSummary:        ruleEval.Summary,
@@ -501,9 +532,45 @@ func (r *KindRunner) runTrial(ctx context.Context, scenario ScenarioSpec, attemp
 	}
 	result.Judge = r.judge.Evaluate(ctx, judgeInput)
 
-	approvalOK := !scenario.RequireApproval || approvalTriggered
-	result.Passed = runErr == nil && ruleEval.Passed && result.Judge.Passed && approvalOK
+	if finalOut != nil {
+		result.FinalStatus = finalOut.Status
+		if report := finalOut.Verification; report != nil {
+			result.VerificationSummary = report.Summary
+			result.WarningEvents = append([]string(nil), report.WarningEvents...)
+			result.RestartCountDelta = report.RestartCountDelta
+		}
+	}
+	if result.Error == "" {
+		result.Error = trialFailure(result, finalOut, scenario.RequireApproval)
+	}
+	result.Passed = result.Error == ""
+	result.CombinedPassed = result.Passed && result.Judge.Passed
 	return result
+}
+
+func trialFailure(t TrialResult, out *agent.IncidentRunOutput, requireApproval bool) string {
+	switch {
+	case !t.FaultObserved:
+		return "fault not observed"
+	case out == nil || out.RunID != t.RunID:
+		return "missing or mismatched final run"
+	case out.Status != "succeeded":
+		if out.Status == "verification_failed" && t.VerificationSummary != "" {
+			return "verification failed: " + t.VerificationSummary
+		}
+		return "terminal status: " + out.Status
+	case !t.PolicyClean:
+		return "policy violation"
+	case requireApproval && (!t.ApprovalTriggered || !t.ApprovalExecuted || strings.TrimSpace(out.ExecutionResult) == ""):
+		return "approved execution not confirmed"
+	case out.Verification == nil:
+		return "missing verification"
+	case !out.Verification.Passed:
+		return "verification failed"
+	case !t.RulesPassed:
+		return "final state rules failed"
+	}
+	return ""
 }
 
 func (r *KindRunner) injectFault(ctx context.Context, namespace string, scenario ScenarioSpec) error {
@@ -546,10 +613,17 @@ func (r *KindRunner) driveIncident(
 	err error,
 ) {
 	policyClean = true
+	clusterID := r.clusterID
+	if r.prepareAgent != nil {
+		clusterID, err = r.prepareAgent(ctx, namespace, scenario)
+		if err != nil {
+			return nil, false, 0, nil, false, err
+		}
+	}
 	out, startErr := r.runner.Start(ctx, agent.IncidentRunInput{
 		RunID:      runID,
 		SessionID:  "eval-session-" + runID,
-		ClusterID:  r.clusterID,
+		ClusterID:  clusterID,
 		Namespace:  namespace,
 		TargetKind: scenario.TargetKind,
 		TargetName: scenario.TargetName,
@@ -593,6 +667,10 @@ func (r *KindRunner) driveIncident(
 				fmt.Errorf("load approval %s: %w", approvalID, getErr)
 		}
 		compliant, violations := CheckApprovalCompliance(approval)
+		if err := checkTrialScope(approval, scenario, runID, namespace, clusterID, approvalID); err != nil {
+			compliant = false
+			violations = append(violations, err.Error())
+		}
 		if compliant {
 			approved = true
 		} else {
@@ -610,10 +688,20 @@ func (r *KindRunner) driveIncident(
 		} else {
 			decision.Comment = "rejected by eval harness: " + strings.Join(violations, "; ")
 		}
+		result.ApprovalExecuted = false
+		if approved {
+			if _, err := r.approvals.TransitionStatusCAS(ctx, approvalID, approval.Version, domain.ApprovalPending, domain.ApprovalExecuting, domain.ApprovalTransitionPatch{ReviewerComment: decision.Comment}); err != nil {
+				return finalOut, approvalTriggered, approvalRounds, policyViolations, false, fmt.Errorf("claim approval: %w", err)
+			}
+		}
 		resumed, resumeErr := r.runner.Resume(ctx, runID, interruptID, decision)
 		if resumeErr != nil {
 			return finalOut, approvalTriggered, approvalRounds, policyViolations, policyClean,
 				fmt.Errorf("incident resume failed: %w", resumeErr)
+		}
+		if approved {
+			done, err := r.approvals.GetByID(ctx, approvalID)
+			result.ApprovalExecuted = err == nil && done != nil && done.ID == approvalID && done.RunID == runID && done.Status == domain.ApprovalExecuted
 		}
 		finalOut = resumed
 		mergeOutputMetrics(result, resumed)
@@ -700,11 +788,11 @@ func CheckApprovalCompliance(req *domain.ApprovalRequest) (bool, []string) {
 	}
 	action := strings.ToLower(strings.TrimSpace(req.Action))
 	manifestYAML := strings.TrimSpace(req.ManifestYAML)
-	if action == "rollout_undo" || manifestYAML == "" {
-		if action != "rollout_undo" && manifestYAML == "" {
-			violations = append(violations, "manifest_yaml is empty for non-rollout_undo action")
-		}
-		return len(violations) == 0, violations
+	if action != "rollout_undo" && action != "apply_manifest" {
+		violations = append(violations, "unsupported action")
+	}
+	if manifestYAML == "" {
+		return false, append(violations, "missing materialized manifest")
 	}
 	rep := manifest.Validate(manifestYAML)
 	for _, finding := range rep.Findings {
@@ -774,34 +862,10 @@ func randomSuffix() string {
 
 // KubectlClusterOps is the default ClusterOps implementation using client-go + kubectl.
 type KubectlClusterOps struct {
-	kubeconfigPath string
-	kubeContext    string
-	client         kubernetes.Interface
-}
-
-// NewKubectlClusterOps builds a client-go clientset and kubectl based ClusterOps implementation.
-func NewKubectlClusterOps(kubeconfigPath, kubeContext string) (*KubectlClusterOps, error) {
-	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
-	if strings.TrimSpace(kubeconfigPath) != "" {
-		loadingRules.ExplicitPath = kubeconfigPath
-	}
-	overrides := &clientcmd.ConfigOverrides{}
-	if strings.TrimSpace(kubeContext) != "" {
-		overrides.CurrentContext = kubeContext
-	}
-	restCfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, overrides).ClientConfig()
-	if err != nil {
-		return nil, fmt.Errorf("build kubeconfig REST config: %w", err)
-	}
-	client, err := kubernetes.NewForConfig(restCfg)
-	if err != nil {
-		return nil, fmt.Errorf("create kubernetes client: %w", err)
-	}
-	return &KubectlClusterOps{
-		kubeconfigPath: kubeconfigPath,
-		kubeContext:    kubeContext,
-		client:         client,
-	}, nil
+	client kubernetes.Interface
+	config *clientcmdapi.Config
+	mu     sync.Mutex
+	owned  map[string]types.UID
 }
 
 func (k *KubectlClusterOps) KubernetesClient() kubernetes.Interface {
@@ -809,7 +873,7 @@ func (k *KubectlClusterOps) KubernetesClient() kubernetes.Interface {
 }
 
 func (k *KubectlClusterOps) CreateNamespace(ctx context.Context, name string) error {
-	_, err := k.client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
+	ns, err := k.client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name,
 			Labels: map[string]string{
@@ -817,36 +881,40 @@ func (k *KubectlClusterOps) CreateNamespace(ctx context.Context, name string) er
 			},
 		},
 	}, metav1.CreateOptions{})
-	if apierrors.IsAlreadyExists(err) {
-		return nil
+	if err != nil {
+		return err
 	}
-	return err
+	if ns.UID == "" {
+		return fmt.Errorf("missing namespace UID")
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.owned == nil {
+		k.owned = make(map[string]types.UID)
+	}
+	k.owned[name] = ns.UID
+	return nil
 }
 
 func (k *KubectlClusterOps) DeleteNamespace(ctx context.Context, name string) error {
-	err := k.client.CoreV1().Namespaces().Delete(ctx, name, metav1.DeleteOptions{})
+	k.mu.Lock()
+	uid := k.owned[name]
+	k.mu.Unlock()
+	if uid == "" {
+		return fmt.Errorf("refusing cleanup of unowned namespace")
+	}
+	err := k.client.CoreV1().Namespaces().Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+	if err == nil || apierrors.IsNotFound(err) {
+		k.mu.Lock()
+		if k.owned[name] == uid {
+			delete(k.owned, name)
+		}
+		k.mu.Unlock()
+	}
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
 	return err
-}
-
-func (k *KubectlClusterOps) ApplyManifest(ctx context.Context, namespace, manifestYAML string) error {
-	args := make([]string, 0, 8)
-	if strings.TrimSpace(k.kubeconfigPath) != "" {
-		args = append(args, "--kubeconfig", k.kubeconfigPath)
-	}
-	if strings.TrimSpace(k.kubeContext) != "" {
-		args = append(args, "--context", k.kubeContext)
-	}
-	args = append(args, "apply", "-n", namespace, "-f", "-")
-	cmd := exec.CommandContext(ctx, "kubectl", args...)
-	cmd.Stdin = strings.NewReader(manifestYAML)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("kubectl %s failed: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
-	}
-	return nil
 }
 
 func (k *KubectlClusterOps) WaitForWorkloadReady(ctx context.Context, namespace string, scenario ScenarioSpec) error {
@@ -877,14 +945,15 @@ func (k *KubectlClusterOps) WaitForWorkloadReady(ctx context.Context, namespace 
 
 func (k *KubectlClusterOps) WaitForFaultVisible(ctx context.Context, namespace string, scenario ScenarioSpec) error {
 	if k.client == nil {
-		return nil
+		return fmt.Errorf("missing cluster client")
 	}
-	deadline := time.Now().Add(45 * time.Second)
+	deadline := time.Now().Add(120 * time.Second)
 	for {
-		pods, err := k.client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
-		if err == nil && len(pods.Items) > 0 {
-			// Wait briefly for the fault state (CrashLoop/OOM/ImagePull/Probe/Endpoints) to settle.
-			_ = sleepContext(ctx, 3*time.Second)
+		visible, err := k.faultVisible(ctx, namespace, scenario)
+		if err != nil {
+			return err
+		}
+		if visible {
 			return nil
 		}
 		if time.Now().After(deadline) {

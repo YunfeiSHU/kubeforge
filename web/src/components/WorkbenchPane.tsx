@@ -102,6 +102,7 @@ export function WorkbenchPane({
   };
 
   const handleRollback = async (id: string) => {
+    if (!window.confirm('确认将此资源恢复到审批前的快照？若资源已变更，回滚将被拒绝。')) return;
     setBusyId(id);
     setActionErr('');
     try {
@@ -477,7 +478,9 @@ export function WorkbenchPane({
                     </div>
                   )}
 
-                  {activeApproval.status === 'executed' && (
+                  {activeApproval.status === 'executed' && activeApproval.delivery_channel === 'direct_apply' &&
+                    !activeApproval.gitops_managed_by && !activeApproval.pr_url && activeApproval.previous_yaml &&
+                    (!activeApproval.rollback_status || ['none', 'rolled_back'].includes(activeApproval.rollback_status)) && (
                     <div className="flex items-center gap-2 border-t border-slate-800 bg-slate-900/80 p-3">
                       {activeApproval.rollback_status === 'rolled_back' ? (
                         <div className="flex flex-1 items-center gap-2 text-xs text-emerald-300">
@@ -503,9 +506,7 @@ export function WorkbenchPane({
                             <span>
                               {busyId === activeApproval.id
                                 ? '回滚中...'
-                                : activeApproval.rollback_status === 'rollback_failed'
-                                ? '重试 Rollback'
-                                : 'Rollback 一键回滚'}
+                                : '确认回滚'}
                             </span>
                           </button>
                         </>

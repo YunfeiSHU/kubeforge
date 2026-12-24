@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/kubeforge/k8s-dev-agent/internal/domain"
@@ -178,8 +179,8 @@ func (m *Manager) GetResourceVersion(ctx context.Context, c *domain.Cluster, kin
 	return obj.GetResourceVersion(), nil
 }
 
-// RolloutUndo rolls a Deployment back to its previous ReplicaSet revision.
-func (m *Manager) RolloutUndo(ctx context.Context, c *domain.Cluster, kind, namespace, name string) (string, error) {
+// UndoManifest materializes the selected historical template without modifying the cluster.
+func (m *Manager) UndoManifest(ctx context.Context, c *domain.Cluster, kind, namespace, name string, revision int) (string, error) {
 	if c == nil {
 		return "", fmt.Errorf("%w: target cluster is required", domain.ErrInvalidInput)
 	}
@@ -233,31 +234,28 @@ func (m *Manager) RolloutUndo(ctx context.Context, c *domain.Cluster, kind, name
 	sort.Slice(owned, func(i, j int) bool { return owned[i].rev > owned[j].rev })
 
 	var target *revisionedRS
-	if currentRev > 0 {
-		for i := range owned {
-			if owned[i].rev < currentRev {
-				target = &owned[i]
-				break
-			}
+	if currentRev <= 0 || revision < 0 {
+		return "", fmt.Errorf("invalid deployment revision")
+	}
+	for i := range owned {
+		if owned[i].rev < currentRev && (revision == 0 || revision == owned[i].rev) && metav1.IsControlledBy(owned[i].rs, deploy) {
+			target = &owned[i]
+			break
 		}
-	} else if len(owned) > 1 {
-		target = &owned[1]
-	} else if len(owned) == 1 && owned[0].rs.Name != deploy.Name+"-current" {
-		// Fallback for fake/test clusters without deployment revision annotation.
-		target = &owned[0]
 	}
 	if target == nil {
 		return "", fmt.Errorf("deployment %s/%s has no previous revision to roll back to (current=%d)", namespace, name, currentRev)
 	}
 	updated := deploy.DeepCopy()
 	updated.Spec.Template = *target.rs.Spec.Template.DeepCopy()
-	if _, err := depClient.Update(ctx, updated, metav1.UpdateOptions{}); err != nil {
+	delete(updated.Spec.Template.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
+	updated.APIVersion = "apps/v1"
+	updated.Kind = "Deployment"
+	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(updated)
+	if err != nil {
 		return "", err
 	}
-	if currentRev > 0 {
-		return fmt.Sprintf("Deployment %s/%s rolled back from revision %d to revision %d", namespace, name, currentRev, target.rev), nil
-	}
-	return fmt.Sprintf("Deployment %s/%s rolled back to previous revision %d", namespace, name, target.rev), nil
+	return sanitizeForDiff(&unstructured.Unstructured{Object: obj}), nil
 }
 
 func revisionFromAnnotations(annotations map[string]string) int {
@@ -466,6 +464,8 @@ func (m *Manager) VerifyWorkloadSteadyState(ctx context.Context, cluster *domain
 
 func normalizeWorkloadKind(kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "service", "services", "svc":
+		return "Service"
 	case "", "deployment", "deployments", "deploy":
 		return "Deployment"
 	case "statefulset", "statefulsets", "sts":
@@ -484,6 +484,8 @@ func workloadSteadyStatus(
 ) (*SteadyStateReport, map[string]string, bool, string, error) {
 	report := &SteadyStateReport{TargetKind: kind, TargetName: name}
 	switch kind {
+	case "Service":
+		return serviceStatus(ctx, client, namespace, name)
 	case "Deployment":
 		d, err := client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/kubeforge/k8s-dev-agent/internal/agent"
 	"github.com/kubeforge/k8s-dev-agent/internal/domain"
+	"github.com/kubeforge/k8s-dev-agent/internal/tools/manifest"
 )
 
 const (
@@ -640,13 +641,15 @@ func (s *Service) RollbackApproval(ctx context.Context, approvalID, comment stri
 		return nil, err
 	}
 	now := time.Now().UTC()
-	if strings.TrimSpace(req.PreviousYAML) == "" {
-		req.RollbackStatus = "rollback_failed"
-		req.UpdatedAt = now
-		_ = s.approvals.Update(ctx, req)
-		detail := fmt.Sprintf("Approval %s rollback failed: no previous YAML snapshot; comment=%s", req.ID, comment)
-		s.writeRollbackAudit(ctx, req, "rollback_failed", detail)
-		return req, fmt.Errorf("%w: approval %s has no previous_yaml snapshot", domain.ErrInvalidInput, req.ID)
+	if req.Status != domain.ApprovalExecuted || req.DeliveryChannel != agent.ChannelDirectApply || req.GitOpsManagedBy != "" || req.PRURL != "" || req.RollbackStatus != "" && req.RollbackStatus != "none" {
+		return nil, domain.ErrConflict
+	}
+	if err := manifest.CheckTarget(req.PreviousYAML, req.Namespace, req.TargetKind, req.TargetName); err != nil {
+		return nil, fmt.Errorf("%w: %v", domain.ErrInvalidInput, err)
+	}
+	req, err = s.approvals.TransitionStatusCAS(ctx, req.ID, req.Version, domain.ApprovalExecuted, domain.ApprovalExecuted, domain.ApprovalTransitionPatch{RollbackStatus: "rolling_back"})
+	if err != nil {
+		return nil, err
 	}
 
 	var (
@@ -694,7 +697,20 @@ func (s *Service) defaultRollback(ctx context.Context, req *domain.ApprovalReque
 	if err != nil {
 		return "", err
 	}
-	res, err := s.k8sMgr.ApplyManifestWithOptions(ctx, cluster, req.Namespace, req.PreviousYAML, false)
+	if !s.ValidateManifestWithPolicies(ctx, req.PreviousYAML).Valid {
+		return "", domain.ErrForbidden
+	}
+	dry, err := s.k8sMgr.DryRunDiffWithMetadata(ctx, cluster, req.Namespace, req.PreviousYAML)
+	if err != nil {
+		return "", err
+	}
+	if req.TargetUID == "" || req.TargetUID != dry.TargetUID || req.ProjectedYAML == "" || req.ProjectedYAML != dry.PreviousYAML || dry.GitOpsManagedBy != "" {
+		return "", domain.ErrConflict
+	}
+	reverse := *req
+	reverse.ManifestYAML = req.PreviousYAML
+	reverse.TargetResourceVersion = dry.TargetResourceVersion
+	res, err := s.k8sMgr.ApplyApproved(ctx, cluster, &reverse)
 	if err != nil {
 		return "", err
 	}
@@ -957,7 +973,7 @@ func isRunStreamStopEvent(ev *domain.RunEvent) bool {
 
 func isRunStreamDoneStatus(status domain.RunStatus) bool {
 	switch status {
-	case domain.RunWaitingApproval, domain.RunSucceeded, domain.RunFailed, domain.RunExpired, domain.RunAborted:
+	case domain.RunAwaitingMerge, domain.RunWaitingApproval, domain.RunSucceeded, domain.RunFailed, domain.RunExpired, domain.RunAborted:
 		return true
 	default:
 		return false
@@ -1029,6 +1045,8 @@ func mapOutputRunStatus(out *agent.IncidentRunOutput) domain.RunStatus {
 	switch strings.ToLower(strings.TrimSpace(out.Status)) {
 	case "waiting_approval", "waiting":
 		return domain.RunWaitingApproval
+	case "awaiting_merge":
+		return domain.RunAwaitingMerge
 	case "succeeded", "ok":
 		return domain.RunSucceeded
 	case "expired":
@@ -1047,7 +1065,7 @@ func mapOutputRunStatus(out *agent.IncidentRunOutput) domain.RunStatus {
 
 func spanStatusForRunStatus(status domain.RunStatus) string {
 	switch status {
-	case domain.RunSucceeded:
+	case domain.RunSucceeded, domain.RunAwaitingMerge:
 		return "ok"
 	case domain.RunWaitingApproval:
 		return "interrupted"

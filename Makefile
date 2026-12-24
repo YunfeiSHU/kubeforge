@@ -36,4 +36,4 @@ eval-dry-run:
 	go run ./cmd/eval --dry-run
 
 eval-kind:
-	go run ./cmd/eval --repeat 3 --output-md bin/eval-report.md --output-json bin/eval-report.json
+	go run ./cmd/eval --context "$(EVAL_CONTEXT)" --kubeconfig "$(EVAL_KUBECONFIG)" --repeat 3 --output-md bin/eval-report.md --output-json bin/eval-report.json

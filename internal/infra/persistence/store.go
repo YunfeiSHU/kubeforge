@@ -255,7 +255,7 @@ func (s *Store) ListPendingApprovals(ctx context.Context) ([]*domain.ApprovalReq
 
 func (s *Store) ClaimPendingApproval(ctx context.Context, id string, nextStatus domain.ApprovalStatus, comment string) (bool, error) {
 	tx := s.db.WithContext(ctx).Model(&ApprovalModel{}).
-		Where("id = ? AND status = ?", id, string(domain.ApprovalPending)).
+		Where("id = ? AND status = ? AND (expires_at IS NULL OR expires_at > ?)", id, string(domain.ApprovalPending), time.Now().UTC()).
 		Updates(map[string]any{
 			"status":           string(nextStatus),
 			"reviewer_comment": comment,
@@ -480,6 +480,7 @@ func approvalToModel(a *domain.ApprovalRequest) ApprovalModel {
 		ExecutionOutput:       a.ExecutionOutput,
 		TargetKind:            a.TargetKind,
 		TargetName:            a.TargetName,
+		TargetUID:             a.TargetUID,
 		TargetResourceVersion: a.TargetResourceVersion,
 		DeliveryChannel:       a.DeliveryChannel,
 		GitOpsManagedBy:       a.GitOpsManagedBy,
@@ -532,6 +533,7 @@ func toDomainApproval(m *ApprovalModel) *domain.ApprovalRequest {
 		ExecutionOutput:       m.ExecutionOutput,
 		TargetKind:            m.TargetKind,
 		TargetName:            m.TargetName,
+		TargetUID:             m.TargetUID,
 		TargetResourceVersion: m.TargetResourceVersion,
 		DeliveryChannel:       m.DeliveryChannel,
 		GitOpsManagedBy:       m.GitOpsManagedBy,

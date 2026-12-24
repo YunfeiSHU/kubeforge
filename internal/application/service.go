@@ -407,6 +407,9 @@ func (s *Service) ApproveAndExecuteWithOptions(ctx context.Context, approvalID, 
 		return nil, fmt.Errorf("load target cluster: %w", err)
 	}
 
+	if req.Action != "k8s_apply_manifest" || req.RunID != "" || req.ExpiresAt == nil || !time.Now().Before(*req.ExpiresAt) || forceConflicts {
+		return nil, domain.ErrForbidden
+	}
 	// Atomic CAS claim prevents concurrent duplicate execution.
 	claimed, err := s.approvals.ClaimPending(ctx, approvalID, domain.ApprovalApproved, comment)
 	if err != nil {
@@ -423,16 +426,20 @@ func (s *Service) ApproveAndExecuteWithOptions(ctx context.Context, approvalID, 
 	var execAction = "approve_and_apply"
 	var execErr error
 
-	if strings.EqualFold(cluster.DeliveryMode, "gitops_pr") {
-		execAction = "approve_and_gitops_pr"
-		prRes, prErr := gitops.NewDeliverer(s.cipher).CreateManifestPR(ctx, cluster, req)
-		if prErr != nil {
-			execErr = prErr
+	if req.DeliveryChannel == "gitops_pr" {
+		if err := s.k8sMgr.CheckPRTarget(ctx, cluster, req); err != nil {
+			execErr = err
 		} else {
-			execOutput = fmt.Sprintf("GitOps PR #%d created: %s (branch=%s, file=%s)", prRes.PRNumber, prRes.PRURL, prRes.Branch, prRes.FilePath)
+			execAction = "approve_and_gitops_pr"
+			prRes, prErr := gitops.NewDeliverer(s.cipher).CreateManifestPR(ctx, cluster, req)
+			if prErr != nil {
+				execErr = prErr
+			} else {
+				execOutput = fmt.Sprintf("GitOps PR #%d created: %s (branch=%s, file=%s)", prRes.PRNumber, prRes.PRURL, prRes.Branch, prRes.FilePath)
+			}
 		}
 	} else {
-		applyRes, applyErr := s.k8sMgr.ApplyManifestWithOptions(ctx, cluster, req.Namespace, req.ManifestYAML, forceConflicts)
+		applyRes, applyErr := s.k8sMgr.ApplyApproved(ctx, cluster, req)
 		if applyErr != nil {
 			execErr = applyErr
 		} else {

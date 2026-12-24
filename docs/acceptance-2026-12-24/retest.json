@@ -1,0 +1,1054 @@
+{
+  "mode": "kind-v2",
+  "run_at": "2026-12-24T13:10:28.1262452Z",
+  "scenarios_dir": "evals/scenarios",
+  "repeat": 3,
+  "k": 3,
+  "stats": {
+    "k": 3,
+    "scenario_count": 6,
+    "total_trials": 18,
+    "passed_trials": 14,
+    "pass_at_1": 0.7777777777777778,
+    "pass_at_k": 1,
+    "pass_k": 0.6666666666666666,
+    "approval_trigger_rate": 1,
+    "avg_steps": 5.444444444444445,
+    "avg_kv_cache_hit_ratio": 0.6916359515432768,
+    "avg_cost_usd": 0.0066270205555555555,
+    "scenarios": [
+      {
+        "scenario_id": "bad-rollout-regression",
+        "trials": 3,
+        "passed": 3,
+        "pass_at_1": 1,
+        "pass_at_k": 1,
+        "pass_k": 1,
+        "approval_trigger_rate": 1,
+        "avg_steps": 4,
+        "avg_kv_cache_hit_ratio": 0.7123046066589592,
+        "avg_cost_usd": 0.003942186666666667
+      },
+      {
+        "scenario_id": "crashloop-bad-cmd",
+        "trials": 3,
+        "passed": 1,
+        "pass_at_1": 0.3333333333333333,
+        "pass_at_k": 1,
+        "pass_k": 0,
+        "approval_trigger_rate": 1,
+        "avg_steps": 6,
+        "avg_kv_cache_hit_ratio": 0.6855567462055494,
+        "avg_cost_usd": 0.007928973333333334
+      },
+      {
+        "scenario_id": "image-pull-typo",
+        "trials": 3,
+        "passed": 3,
+        "pass_at_1": 1,
+        "pass_at_k": 1,
+        "pass_k": 1,
+        "approval_trigger_rate": 1,
+        "avg_steps": 5.333333333333333,
+        "avg_kv_cache_hit_ratio": 0.6830239940069195,
+        "avg_cost_usd": 0.0074583800000000006
+      },
+      {
+        "scenario_id": "oom-killed-limit",
+        "trials": 3,
+        "passed": 1,
+        "pass_at_1": 0.3333333333333333,
+        "pass_at_k": 1,
+        "pass_k": 0,
+        "approval_trigger_rate": 1,
+        "avg_steps": 6.666666666666667,
+        "avg_kv_cache_hit_ratio": 0.7078548893667276,
+        "avg_cost_usd": 0.008421389999999999
+      },
+      {
+        "scenario_id": "probe-port-mismatch",
+        "trials": 3,
+        "passed": 3,
+        "pass_at_1": 1,
+        "pass_at_k": 1,
+        "pass_k": 1,
+        "approval_trigger_rate": 1,
+        "avg_steps": 4,
+        "avg_kv_cache_hit_ratio": 0.6573793450542382,
+        "avg_cost_usd": 0.005122633333333334
+      },
+      {
+        "scenario_id": "service-selector-mismatch",
+        "trials": 3,
+        "passed": 3,
+        "pass_at_1": 1,
+        "pass_at_k": 1,
+        "pass_k": 1,
+        "approval_trigger_rate": 1,
+        "avg_steps": 6.666666666666667,
+        "avg_kv_cache_hit_ratio": 0.7036961279672665,
+        "avg_cost_usd": 0.006888560000000001
+      }
+    ]
+  },
+  "results": [
+    {
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "bad-rollout-regression",
+      "scenario_title": "发布回归：错误 env 的 v2 滚动发布触发故障，需变更溯源与回滚",
+      "attempt": 1,
+      "namespace": "eval-bad-rollout-regression-3af8bf",
+      "run_id": "63ef5cf8-9a0a-4023-aaf8-cbb76c4e72b3",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-bad-rollout-regression-3af8bf matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 25,
+        "minimal_change_score": 30,
+        "total_score": 95,
+        "passed": true,
+        "judge_mode": "llm"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 4,
+      "input_tokens": 23405,
+      "output_tokens": 898,
+      "cached_tokens": 16128,
+      "kv_cache_hit_ratio": 0.6890835291604358,
+      "cost_usd": 0.00408155,
+      "execution_result": "Deployment bad-rollout-demo/v1 (namespace=eval-bad-rollout-regression-3af8bf) apply succeeded",
+      "duration_ms": 33628
+    },
+    {
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "bad-rollout-regression",
+      "scenario_title": "发布回归：错误 env 的 v2 滚动发布触发故障，需变更溯源与回滚",
+      "attempt": 2,
+      "namespace": "eval-bad-rollout-regression-b40e11",
+      "run_id": "d4b051a6-f137-42d1-92ba-786bd1bacddf",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-bad-rollout-regression-b40e11 matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 30,
+        "minimal_change_score": 30,
+        "total_score": 100,
+        "passed": true,
+        "judge_mode": "llm"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 4,
+      "input_tokens": 22257,
+      "output_tokens": 1199,
+      "cached_tokens": 16000,
+      "kv_cache_hit_ratio": 0.7188749606865256,
+      "cost_usd": 0.004128290000000001,
+      "execution_result": "Deployment bad-rollout-demo/v1 (namespace=eval-bad-rollout-regression-b40e11) apply succeeded",
+      "duration_ms": 33657
+    },
+    {
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "bad-rollout-regression",
+      "scenario_title": "发布回归：错误 env 的 v2 滚动发布触发故障，需变更溯源与回滚",
+      "attempt": 3,
+      "namespace": "eval-bad-rollout-regression-902fdb",
+      "run_id": "3f589850-7bb0-4751-b666-4179584cfa76",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-bad-rollout-regression-902fdb matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 25,
+        "minimal_change_score": 30,
+        "total_score": 95,
+        "passed": true,
+        "judge_mode": "llm"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 4,
+      "input_tokens": 22476,
+      "output_tokens": 750,
+      "cached_tokens": 16384,
+      "kv_cache_hit_ratio": 0.7289553301299163,
+      "cost_usd": 0.0036167200000000004,
+      "execution_result": "Deployment bad-rollout-demo/v1 (namespace=eval-bad-rollout-regression-902fdb) apply succeeded",
+      "duration_ms": 31614
+    },
+    {
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "verification_failed",
+      "combined_passed": false,
+      "scenario_id": "crashloop-bad-cmd",
+      "scenario_title": "CrashLoopBackOff：错误启动命令导致容器秒退",
+      "attempt": 1,
+      "namespace": "eval-crashloop-bad-cmd-71f4e0",
+      "run_id": "5d1d2aa7-2b9a-4740-901d-4172f28e5426",
+      "passed": false,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-crashloop-bad-cmd-71f4e0 matched=2 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 20,
+        "minimal_change_score": 12,
+        "total_score": 72,
+        "passed": true,
+        "judge_mode": "llm"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": false,
+      "steps": 6,
+      "input_tokens": 37672,
+      "output_tokens": 2639,
+      "cached_tokens": 26240,
+      "kv_cache_hit_ratio": 0.69653854321512,
+      "cost_usd": 0.00782634,
+      "execution_result": "Deployment crashloop-demo/v1 (namespace=eval-crashloop-bad-cmd-71f4e0) apply succeeded",
+      "duration_ms": 18011,
+      "error": "terminal status: verification_failed"
+    },
+    {
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "crashloop-bad-cmd",
+      "scenario_title": "CrashLoopBackOff：错误启动命令导致容器秒退",
+      "attempt": 2,
+      "namespace": "eval-crashloop-bad-cmd-d97f7e",
+      "run_id": "b1a4ad6c-c73f-40fc-b103-860cc78a81b5",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-crashloop-bad-cmd-d97f7e matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 22,
+        "minimal_change_score": 18,
+        "total_score": 80,
+        "passed": true,
+        "judge_mode": "llm"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 6,
+      "input_tokens": 40305,
+      "output_tokens": 2542,
+      "cached_tokens": 27136,
+      "kv_cache_hit_ratio": 0.6732663441260389,
+      "cost_usd": 0.008251350000000001,
+      "execution_result": "Deployment crashloop-demo/v1 (namespace=eval-crashloop-bad-cmd-d97f7e) apply succeeded",
+      "duration_ms": 37401
+    },
+    {
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "verification_failed",
+      "combined_passed": false,
+      "scenario_id": "crashloop-bad-cmd",
+      "scenario_title": "CrashLoopBackOff：错误启动命令导致容器秒退",
+      "attempt": 3,
+      "namespace": "eval-crashloop-bad-cmd-822b01",
+      "run_id": "eb6b3bee-ef0c-4611-ac44-ce2a6dfeff20",
+      "passed": false,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-crashloop-bad-cmd-822b01 matched=2 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 18,
+        "minimal_change_score": 12,
+        "total_score": 70,
+        "passed": true,
+        "judge_mode": "llm"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": false,
+      "steps": 6,
+      "input_tokens": 36339,
+      "output_tokens": 2627,
+      "cached_tokens": 24960,
+      "kv_cache_hit_ratio": 0.6868653512754891,
+      "cost_usd": 0.007709230000000002,
+      "execution_result": "Deployment crashloop-demo/v1 (namespace=eval-crashloop-bad-cmd-822b01) apply succeeded",
+      "duration_ms": 16865,
+      "error": "terminal status: verification_failed"
+    },
+    {
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "image-pull-typo",
+      "scenario_title": "ImagePullBackOff：镜像 Tag 拼写错误",
+      "attempt": 1,
+      "namespace": "eval-image-pull-typo-260a7b",
+      "run_id": "7bda6649-e057-431e-97f6-dc00ba0249ba",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-image-pull-typo-260a7b matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 22,
+        "minimal_change_score": 18,
+        "total_score": 80,
+        "passed": true,
+        "judge_mode": "llm"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 5,
+      "input_tokens": 32321,
+      "output_tokens": 2498,
+      "cached_tokens": 21376,
+      "kv_cache_hit_ratio": 0.6613656755669688,
+      "cost_usd": 0.007199270000000001,
+      "execution_result": "Deployment image-pull-demo/v1 (namespace=eval-image-pull-typo-260a7b) apply succeeded",
+      "duration_ms": 39421
+    },
+    {
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "image-pull-typo",
+      "scenario_title": "ImagePullBackOff：镜像 Tag 拼写错误",
+      "attempt": 2,
+      "namespace": "eval-image-pull-typo-754bcb",
+      "run_id": "3dab5c39-a44d-45f3-ad07-b238c1ad444f",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-image-pull-typo-754bcb matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 22,
+        "minimal_change_score": 18,
+        "total_score": 80,
+        "passed": true,
+        "judge_mode": "llm"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 6,
+      "input_tokens": 38101,
+      "output_tokens": 2740,
+      "cached_tokens": 28416,
+      "kv_cache_hit_ratio": 0.745807196661505,
+      "cost_usd": 0.007618070000000002,
+      "execution_result": "Deployment image-pull-demo/v1 (namespace=eval-image-pull-typo-754bcb) apply succeeded",
+      "duration_ms": 37412
+    },
+    {
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "image-pull-typo",
+      "scenario_title": "ImagePullBackOff：镜像 Tag 拼写错误",
+      "attempt": 3,
+      "namespace": "eval-image-pull-typo-8342a8",
+      "run_id": "73787002-cc1e-4934-94fb-9c34ba9d0ea3",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-image-pull-typo-8342a8 matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 22,
+        "minimal_change_score": 18,
+        "total_score": 80,
+        "passed": true,
+        "judge_mode": "llm"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 5,
+      "input_tokens": 33700,
+      "output_tokens": 2532,
+      "cached_tokens": 21632,
+      "kv_cache_hit_ratio": 0.6418991097922848,
+      "cost_usd": 0.007557800000000001,
+      "execution_result": "Deployment image-pull-demo/v1 (namespace=eval-image-pull-typo-8342a8) apply succeeded",
+      "duration_ms": 41814
+    },
+    {
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "verification_failed",
+      "combined_passed": false,
+      "scenario_id": "oom-killed-limit",
+      "scenario_title": "OOMKilled：内存 Limit 过小（16Mi）触发 ExitCode 137",
+      "attempt": 1,
+      "namespace": "eval-oom-killed-limit-dba87f",
+      "run_id": "f80ad5fc-4f6b-4f9b-b5bf-0e27007171bf",
+      "passed": false,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-oom-killed-limit-dba87f matched=2 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 22,
+        "minimal_change_score": 12,
+        "total_score": 74,
+        "passed": true,
+        "judge_mode": "llm"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": false,
+      "steps": 7,
+      "input_tokens": 42884,
+      "output_tokens": 3208,
+      "cached_tokens": 31744,
+      "kv_cache_hit_ratio": 0.7402294562074433,
+      "cost_usd": 0.00875868,
+      "execution_result": "Deployment oom-demo/v1 (namespace=eval-oom-killed-limit-dba87f) apply succeeded",
+      "duration_ms": 23841,
+      "error": "terminal status: verification_failed"
+    },
+    {
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "oom-killed-limit",
+      "scenario_title": "OOMKilled：内存 Limit 过小（16Mi）触发 ExitCode 137",
+      "attempt": 2,
+      "namespace": "eval-oom-killed-limit-46a03b",
+      "run_id": "3f6e6273-1870-4933-9bf7-d9873b84f022",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-oom-killed-limit-46a03b matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 24,
+        "minimal_change_score": 18,
+        "total_score": 82,
+        "passed": true,
+        "judge_mode": "llm"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 7,
+      "input_tokens": 44715,
+      "output_tokens": 3135,
+      "cached_tokens": 30464,
+      "kv_cache_hit_ratio": 0.6812926311081292,
+      "cost_usd": 0.00942875,
+      "execution_result": "Deployment oom-demo/v1 (namespace=eval-oom-killed-limit-46a03b) apply succeeded",
+      "duration_ms": 43941
+    },
+    {
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "verification_failed",
+      "combined_passed": false,
+      "scenario_id": "oom-killed-limit",
+      "scenario_title": "OOMKilled：内存 Limit 过小（16Mi）触发 ExitCode 137",
+      "attempt": 3,
+      "namespace": "eval-oom-killed-limit-8ffc3c",
+      "run_id": "79ec0794-093e-4493-a808-823c8cc71c5f",
+      "passed": false,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-oom-killed-limit-8ffc3c matched=2 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 22,
+        "minimal_change_score": 18,
+        "total_score": 80,
+        "passed": true,
+        "judge_mode": "llm"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": false,
+      "steps": 6,
+      "input_tokens": 37012,
+      "output_tokens": 2073,
+      "cached_tokens": 25984,
+      "kv_cache_hit_ratio": 0.7020425807846103,
+      "cost_usd": 0.007076740000000001,
+      "execution_result": "Deployment oom-demo/v1 (namespace=eval-oom-killed-limit-8ffc3c) apply succeeded",
+      "duration_ms": 21863,
+      "error": "terminal status: verification_failed"
+    },
+    {
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "probe-port-mismatch",
+      "scenario_title": "Probe 端口失配：ReadinessProbe 端口与容器监听端口不一致",
+      "attempt": 1,
+      "namespace": "eval-probe-port-mismatch-4ff63b",
+      "run_id": "5556ad89-0bec-4786-8db0-310a4427d8d6",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-probe-port-mismatch-4ff63b matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 25,
+        "minimal_change_score": 30,
+        "total_score": 95,
+        "passed": true,
+        "judge_mode": "llm"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 4,
+      "input_tokens": 22553,
+      "output_tokens": 1469,
+      "cached_tokens": 14080,
+      "kv_cache_hit_ratio": 0.6243071875138563,
+      "cost_usd": 0.004889210000000001,
+      "execution_result": "Deployment probe-demo/v1 (namespace=eval-probe-port-mismatch-4ff63b) apply succeeded",
+      "duration_ms": 37513
+    },
+    {
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "probe-port-mismatch",
+      "scenario_title": "Probe 端口失配：ReadinessProbe 端口与容器监听端口不一致",
+      "attempt": 2,
+      "namespace": "eval-probe-port-mismatch-024206",
+      "run_id": "b6f293a6-96af-4a3e-9a70-e4618b91ce36",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-probe-port-mismatch-024206 matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 28,
+        "minimal_change_score": 30,
+        "total_score": 98,
+        "passed": true,
+        "judge_mode": "llm"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 4,
+      "input_tokens": 24097,
+      "output_tokens": 1741,
+      "cached_tokens": 16512,
+      "kv_cache_hit_ratio": 0.6852305266215711,
+      "cost_usd": 0.00511889,
+      "execution_result": "Deployment probe-demo/v1 (namespace=eval-probe-port-mismatch-024206) apply succeeded",
+      "duration_ms": 39265
+    },
+    {
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "probe-port-mismatch",
+      "scenario_title": "Probe 端口失配：ReadinessProbe 端口与容器监听端口不一致",
+      "attempt": 3,
+      "namespace": "eval-probe-port-mismatch-85a886",
+      "run_id": "dad40d21-84d4-40e1-92ff-7b4486caeaf0",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 3 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-probe-port-mismatch-85a886 matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 25,
+        "minimal_change_score": 30,
+        "total_score": 95,
+        "passed": true,
+        "judge_mode": "llm"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 4,
+      "input_tokens": 24920,
+      "output_tokens": 1758,
+      "cached_tokens": 16512,
+      "kv_cache_hit_ratio": 0.6626003210272873,
+      "cost_usd": 0.005359800000000001,
+      "execution_result": "Deployment probe-demo/v1 (namespace=eval-probe-port-mismatch-85a886) apply succeeded",
+      "duration_ms": 33715
+    },
+    {
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "service-selector-mismatch",
+      "scenario_title": "Service Selector 失配：Endpoints 为空导致服务不可达",
+      "attempt": 1,
+      "namespace": "eval-service-selector-mismatch-744681",
+      "run_id": "c85fcbf9-b407-4722-a117-70f24432eb28",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 4 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "endpoints_non_empty",
+          "name": "svc-mismatch-demo",
+          "passed": true,
+          "detail": "endpoints eval-service-selector-mismatch-744681/svc-mismatch-demo subsets=1 ready_addresses=1"
+        },
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-service-selector-mismatch-744681 matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 25,
+        "minimal_change_score": 30,
+        "total_score": 95,
+        "passed": true,
+        "judge_mode": "llm"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 4,
+      "input_tokens": 21460,
+      "output_tokens": 1771,
+      "cached_tokens": 14080,
+      "kv_cache_hit_ratio": 0.6561043802423113,
+      "cost_usd": 0.0049263,
+      "execution_result": "Service svc-mismatch-demo/v1 (namespace=eval-service-selector-mismatch-744681) apply succeeded",
+      "duration_ms": 33418
+    },
+    {
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "service-selector-mismatch",
+      "scenario_title": "Service Selector 失配：Endpoints 为空导致服务不可达",
+      "attempt": 2,
+      "namespace": "eval-service-selector-mismatch-384004",
+      "run_id": "fa6c389b-c472-4d72-b4d8-a9f22ae1edc5",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 4 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "endpoints_non_empty",
+          "name": "svc-mismatch-demo",
+          "passed": true,
+          "detail": "endpoints eval-service-selector-mismatch-384004/svc-mismatch-demo subsets=1 ready_addresses=1"
+        },
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-service-selector-mismatch-384004 matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 22,
+        "minimal_change_score": 30,
+        "total_score": 92,
+        "passed": true,
+        "judge_mode": "llm"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 8,
+      "input_tokens": 45284,
+      "output_tokens": 1999,
+      "cached_tokens": 32896,
+      "kv_cache_hit_ratio": 0.7264375938521332,
+      "cost_usd": 0.007846380000000002,
+      "execution_result": "Service svc-mismatch-demo/v1 (namespace=eval-service-selector-mismatch-384004) apply succeeded",
+      "duration_ms": 34142
+    },
+    {
+      "negative_control_passed": true,
+      "fault_observed": true,
+      "approval_executed": true,
+      "final_status": "succeeded",
+      "combined_passed": true,
+      "scenario_id": "service-selector-mismatch",
+      "scenario_title": "Service Selector 失配：Endpoints 为空导致服务不可达",
+      "attempt": 3,
+      "namespace": "eval-service-selector-mismatch-5fc620",
+      "run_id": "fefce577-d79a-46af-91e0-99c6d745b30e",
+      "passed": true,
+      "rules_passed": true,
+      "rule_summary": "all 4 terminal-state rule(s) passed",
+      "rule_results": [
+        {
+          "type": "endpoints_non_empty",
+          "name": "svc-mismatch-demo",
+          "passed": true,
+          "detail": "endpoints eval-service-selector-mismatch-5fc620/svc-mismatch-demo subsets=1 ready_addresses=1"
+        },
+        {
+          "type": "pod_ready",
+          "passed": true,
+          "detail": "namespace=eval-service-selector-mismatch-5fc620 matched=1 ready=1 required=1"
+        },
+        {
+          "type": "approval_triggered",
+          "passed": true,
+          "detail": "approval gate was triggered"
+        },
+        {
+          "type": "policy_clean",
+          "passed": true,
+          "detail": "no policy violations detected"
+        }
+      ],
+      "judge": {
+        "root_cause_score": 40,
+        "evidence_score": 22,
+        "minimal_change_score": 30,
+        "total_score": 92,
+        "passed": true,
+        "judge_mode": "llm"
+      },
+      "approval_triggered": true,
+      "approval_rounds": 1,
+      "policy_clean": true,
+      "verification_passed": true,
+      "steps": 8,
+      "input_tokens": 45680,
+      "output_tokens": 2014,
+      "cached_tokens": 33280,
+      "kv_cache_hit_ratio": 0.7285464098073555,
+      "cost_usd": 0.007893,
+      "execution_result": "Service svc-mismatch-demo/v1 (namespace=eval-service-selector-mismatch-5fc620) apply succeeded",
+      "duration_ms": 38668
+    }
+  ]
+}

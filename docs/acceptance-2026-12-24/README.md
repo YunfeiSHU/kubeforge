@@ -1,0 +1,62 @@
+# KubeForge 验收记录
+
+本次基于 `4af469e` 工作区，在独立的 Kind 集群进行实测。下面各组结果对应不同问题，不能合并计算成功率。
+
+## 修正后模型复验
+
+[Markdown 报告](retest.md) · [JSON 明细](retest.json)
+
+使用 deepseek-chat 重新运行六场景，每项三次。每次的初始故障、未修复对照、审批执行及终态规则均符合预期。14/18 通过稳态复核。Pass@1 为 77.78%，Pass@3 为 100%，Pass^3 为 66.67%。六项均至少成功一次，四项连续三次成功。审批触发率为 100%。Agent 记录输入 595,181 token、输出 37,593 token。费用字段为内置费率估算，未计入 Judge。两批测试完成后已核对命名空间并删除临时集群。
+
+| 场景 | 通过 | 失败详情 |
+|---|---:|---|
+| 发布回归 | 3/3 | 无 |
+| 启动命令错误 | 1/3 | 第 1、3 次各有一条新增 Warning |
+| 镜像拼写 | 3/3 | 无 |
+| 内存上限 | 1/3 | 第 1 次重启增加 1 次，第 3 次新增一条 Warning |
+| 探针端口 | 3/3 | 无 |
+| Service 选择器 | 3/3 | 无 |
+
+失败详情来自各轮原始报告的 Verification 行。当时未将告警对象和消息写入汇总报告，无法断言事件来自旧副本还是新副本。后续评测已增加复核摘要、重启增量和告警字段。四次失败按实际结果保留，未用重试覆盖。
+
+复验采用自管 SSA 初始化，默认规则持久化、提案提示、费用记录也有调整。前后两次数据不能单独用于评价模型提升幅度。审批要求达到，六场景均通过至少一次。严格全通过的 CLI 仍应返回失败，暂缓生产放行。
+
+## 首次模型评测
+
+[Markdown 明细](baseline.md) · [JSON 明细](baseline.json)
+
+使用 deepseek-chat，六类故障各重复三次。18 次均观察到故障，均未触发审批。模型运行状态为 succeeded 仅表示生成了答复。评测正确判定 18 次均未确认修复。Judge 全部使用模型评分。原始成本字段因未配置 Tracer 而缺失，汇总报告已标明。模型计费以账单为准。
+
+发现两类环境与实现问题。
+
+- 镜像仓库示例策略声明为停用，但 GORM 的布尔列默认值使创建时的 false 被写成 true。已移除该默认值，补充停用规则持久化回归测试。现有数据库中的规则保留原启用状态，升级时需按业务意图核实。
+- 初始化资源的客户端持有目标字段，导致 Server-Side Apply 预演冲突。修正后的场景由 KubeForge 以自己的字段管理器通过 SSA 创建，覆盖自管资源。对外部管理者保持冲突拒绝，不使用 force。该调整会改变评测条件，跨版本比较时应保留说明。
+
+## 修正后的真实集群执行验证
+
+[六项固定修复记录](known-repairs.txt) · [测试源码](../../internal/evals/live_kind_test.go)
+
+每项创建独立命名空间，注入故障并检查未修复对照，向受限服务账号签发短期令牌。测试使用预先编写的提案，调用生产策略、Dry-run、SQLite 审批 CAS、执行适配器、稳态复核及独立规则。六项均通过，验证了实际写入和资源恢复。此测试不经过模型规划、Eino 暂停恢复、浏览器人工审批或 GitOps 同步。
+
+在专用 Kind 集群上可从仓库根目录用 PowerShell 复现。示例中的 kubeconfig 必须与本地 Kind 导出对应。
+
+```powershell
+go test -c -o bin/known-repairs.exe ./internal/evals
+$env:KF_TEST_KIND_CONFIG = (Resolve-Path bin/kf-test.kubeconfig).Path
+$env:KF_TEST_KIND_CONTEXT = 'kind-kf-test'
+$binary = (Resolve-Path bin/known-repairs.exe).Path
+Push-Location internal/evals
+try {
+    kind get kubeconfig --name kf-test | & $binary '-test.run' '^TestKindKnownRepairs$' '-test.parallel' 6 '-test.v'
+} finally {
+    Pop-Location
+    Remove-Item Env:KF_TEST_KIND_CONFIG, Env:KF_TEST_KIND_CONTEXT
+}
+```
+
+## 边界
+
+- 集群级节点权限没有授予评测 Agent。权限拒绝不会自动提权。
+- 生产默认不强制抢占字段。仅支持审批一个现有的命名空间对象，快照回滚要求实时内容与变更后预演一致，无法确认时拒绝。
+- GitOps PR 创建后等待合并，尚未实现自动监听合并、同步和复核。快照回滚沿用用户确认和 CAS，尚未拆成独立逆向审批单。
+- 尚无 PostgreSQL 迁移实测、真实 Git 服务联调和浏览器完整交互复验。当前结果不能作为生产放行依据。

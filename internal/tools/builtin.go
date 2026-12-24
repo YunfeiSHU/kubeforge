@@ -441,7 +441,11 @@ func (t *validateManifestTool) Execute(ctx context.Context, ec *ExecContext, arg
 	}
 	var rules []*domain.PolicyRule
 	if t.policyRepo != nil {
-		rules, _ = t.policyRepo.ListEnabled(ctx)
+		var policyErr error
+		rules, policyErr = t.policyRepo.ListEnabled(ctx)
+		if policyErr != nil {
+			return "", fmt.Errorf("load enabled policies: %w", policyErr)
+		}
 	}
 	report := manifest.ValidateWithPolicies(args.ManifestYAML, rules)
 	b, _ := json.MarshalIndent(report, "", "  ")
@@ -486,7 +490,11 @@ func (t *dryRunDiffTool) Execute(ctx context.Context, ec *ExecContext, argsJSON 
 	}
 	var rules []*domain.PolicyRule
 	if t.policyRepo != nil {
-		rules, _ = t.policyRepo.ListEnabled(ctx)
+		var policyErr error
+		rules, policyErr = t.policyRepo.ListEnabled(ctx)
+		if policyErr != nil {
+			return "", fmt.Errorf("load enabled policies: %w", policyErr)
+		}
 	}
 	valReport := manifest.ValidateWithPolicies(args.ManifestYAML, rules)
 	if !valReport.Valid {
@@ -555,7 +563,11 @@ func (t *proposeApplyTool) Execute(ctx context.Context, ec *ExecContext, argsJSO
 
 	var rules []*domain.PolicyRule
 	if t.policyRepo != nil {
-		rules, _ = t.policyRepo.ListEnabled(ctx)
+		var policyErr error
+		rules, policyErr = t.policyRepo.ListEnabled(ctx)
+		if policyErr != nil {
+			return "", fmt.Errorf("load enabled policies: %w", policyErr)
+		}
 	}
 	valReport := manifest.ValidateWithPolicies(args.ManifestYAML, rules)
 	if !valReport.Valid {
@@ -567,6 +579,7 @@ func (t *proposeApplyTool) Execute(ctx context.Context, ec *ExecContext, argsJSO
 		return "", err
 	}
 
+	var bound k8sclient.DryRunResult
 	var prevYAML, projectedYAML, unifiedDiff string
 	var clusterID string
 	ns := args.Namespace
@@ -582,7 +595,8 @@ func (t *proposeApplyTool) Execute(ctx context.Context, ec *ExecContext, argsJSO
 
 	if cluster != nil {
 		clusterID = cluster.ID
-		if dryRes, err := t.k8sMgr.DryRunAndDiff(ctx, cluster, ns, args.ManifestYAML); err == nil {
+		if dryRes, err := t.k8sMgr.DryRunDiffWithMetadata(ctx, cluster, ns, args.ManifestYAML); err == nil {
+			bound = *dryRes
 			prevYAML = dryRes.PreviousYAML
 			projectedYAML = dryRes.ProjectedYAML
 			unifiedDiff = dryRes.UnifiedDiff
@@ -597,23 +611,35 @@ func (t *proposeApplyTool) Execute(ctx context.Context, ec *ExecContext, argsJSO
 	}
 
 	now := time.Now()
+	expiry := now.Add(30 * time.Minute)
+	channel := "direct_apply"
+	if bound.GitOpsManagedBy != "" || (cluster != nil && strings.EqualFold(cluster.DeliveryMode, "gitops_pr")) {
+		channel = "gitops_pr"
+	}
 	req := &domain.ApprovalRequest{
-		ID:              uuid.NewString(),
-		SessionID:       ec.SessionID,
-		ClusterID:       clusterID,
-		Action:          "k8s_apply_manifest",
-		Namespace:       ns,
-		Summary:         args.Summary,
-		RiskLevel:       domain.RiskL2Mutate,
-		RiskNotes:       strings.Join(valReport.RiskNotes, "; "),
-		ManifestYAML:    args.ManifestYAML,
-		PreviousYAML:    prevYAML,
-		ProjectedYAML:   projectedYAML,
-		UnifiedDiff:     unifiedDiff,
-		ValidationNotes: valReport.SummaryText(),
-		Status:          domain.ApprovalPending,
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		ID:                    uuid.NewString(),
+		SessionID:             ec.SessionID,
+		ClusterID:             clusterID,
+		Action:                "k8s_apply_manifest",
+		TargetUID:             bound.TargetUID,
+		TargetKind:            bound.TargetKind,
+		TargetName:            bound.TargetName,
+		TargetResourceVersion: bound.TargetResourceVersion,
+		GitOpsManagedBy:       bound.GitOpsManagedBy,
+		DeliveryChannel:       channel,
+		ExpiresAt:             &expiry,
+		Namespace:             ns,
+		Summary:               args.Summary,
+		RiskLevel:             domain.RiskL2Mutate,
+		RiskNotes:             strings.Join(valReport.RiskNotes, "; "),
+		ManifestYAML:          args.ManifestYAML,
+		PreviousYAML:          prevYAML,
+		ProjectedYAML:         projectedYAML,
+		UnifiedDiff:           unifiedDiff,
+		ValidationNotes:       valReport.SummaryText(),
+		Status:                domain.ApprovalPending,
+		CreatedAt:             now,
+		UpdatedAt:             now,
 	}
 
 	if err := t.approvalRepo.Create(ctx, req); err != nil {

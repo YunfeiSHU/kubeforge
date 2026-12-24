@@ -28,6 +28,21 @@ func openTestStore(t *testing.T) (*Store, *gorm.DB) {
 	return NewStore(db), db
 }
 
+func TestDisabledPolicyStaysDisabledOnInsert(t *testing.T) {
+	store, _ := openTestStore(t)
+	ctx := context.Background()
+	repo := PolicyRepo{Store: store}
+	for _, enabled := range []bool{false, true} {
+		name := fmt.Sprintf("policy-%v", enabled)
+		if err := repo.Create(ctx, &domain.PolicyRule{ID: name, Name: name, RuleType: "allowed_registry", Enabled: enabled}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	active, err := repo.ListEnabled(ctx)
+	if err != nil || len(active) != 1 || active[0].ID != "policy-true" {
+		t.Fatalf("wrong active policies: %v, %v", active, err)
+	}
+}
 func TestApprovalStatusCASConcurrentRace(t *testing.T) {
 	store, db := openTestStore(t)
 	ctx := context.Background()

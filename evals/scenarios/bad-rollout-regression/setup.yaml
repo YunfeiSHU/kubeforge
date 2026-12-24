@@ -18,8 +18,17 @@ spec:
       containers:
         - name: web
           image: nginx:1.27-alpine
+          command:
+            - sh
+            - -c
+            - |
+              if [ "$START_MODE" != "production" ]; then
+                echo "regression: invalid START_MODE=$START_MODE"
+                exit 1
+              fi
+              exec nginx -g 'daemon off;'
           env:
-            - name: APP_ENV
+            - name: START_MODE
               value: production
           ports:
             - containerPort: 80

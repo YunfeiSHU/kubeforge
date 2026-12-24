@@ -39,8 +39,22 @@ make eval-dry-run
 go run ./cmd/eval --repeat 3 \
   --kubeconfig ~/.kube/config --context kind-kind \
   --output-md bin/eval-report.md --output-json bin/eval-report.json
-make eval-kind
+make eval-kind EVAL_CONTEXT=kind-kind EVAL_KUBECONFIG="$HOME/.kube/config"
 ```
+
+若评测进程无 Docker 套接字权限，可由宿主 Kind 命令传递临时导出。PowerShell 示例使用同一个专用集群，评测入口还会校验本地回环地址及控制平面节点身份。
+
+```powershell
+kind get kubeconfig --name kf-test | .\bin\kubeforge-eval.exe --kind-export-stdin --context kind-kf-test --kubeconfig .\bin\kf-test.kubeconfig --repeat 3 --output-md bin/eval-report.md --output-json bin/eval-report.json
+```
+
+### 验收与变更限制
+
+- 故障清单按 KubeForge 自管资源初始化，使用相同的 SSA field manager，不允许强制接管其他控制器拥有的字段。外部托管对象需另做冲突与 GitOps 验收。
+- 真实评测需要本机独立 Kind 集群、显式上下文和 kubeconfig。评测器核对 Kind 导出的 API 地址和 CA，使用 Kind 管理凭据创建隔离命名空间、故障资源和 RBAC。Agent 仅使用本轮命名空间的短期令牌。请仅运行可信的场景清单。
+- `kind-v2` 报告的 `passed` 由故障观测、合规审批执行、运行终态、复核及资源规则共同决定，清理失败也计为失败。`combined_passed` 另要求 Judge 通过。新旧报告不可直接混算。直接执行编译出的 eval 程序时，退出码 0 表示全部通过，1 表示存在失败或缺失试验，2 表示参数、初始化或报告错误。
+- 审批写入限单个已存在的命名空间对象。旧审批缺少 UID 或版本时请重新提案。GitOps 创建 PR 后状态为 `awaiting_merge`，合并和同步需另行确认。快照回滚限已执行的 Direct Apply，要求当前对象与原预演结果相符。回滚失败后请重新诊断。
+- MCP 只注册 `allowed_tools` 显式列出且通过只读筛选的工具。设置 `read_only_only: false` 的服务器不会向 L0 暴露工具。外部服务仍需配置只读凭据。
 
 ## 快速开始
 

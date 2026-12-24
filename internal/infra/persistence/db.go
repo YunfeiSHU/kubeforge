@@ -85,6 +85,7 @@ type ApprovalModel struct {
 	ExecutionOutput       string     `gorm:"type:text"`
 	TargetKind            string     `gorm:"size:64"`
 	TargetName            string     `gorm:"size:255"`
+	TargetUID             string     `gorm:"size:64"`
 	TargetResourceVersion string     `gorm:"size:64"`
 	DeliveryChannel       string     `gorm:"size:32"`
 	GitOpsManagedBy       string     `gorm:"size:64"`
@@ -197,7 +198,7 @@ type PolicyRuleModel struct {
 	Severity    string `gorm:"size:16;not null"`
 	ConfigValue string `gorm:"size:512"`
 	Description string `gorm:"type:text"`
-	Enabled     bool   `gorm:"default:true"`
+	Enabled     bool
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
