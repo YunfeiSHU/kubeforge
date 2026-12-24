@@ -376,6 +376,7 @@ func (m *Manager) VerifyWorkloadSteadyState(ctx context.Context, cluster *domain
 	var (
 		steadySince      time.Time
 		baselineRestarts int
+		baselinePods     string
 		baselineWarnings map[string]struct{}
 		lastErrSummary   string
 	)
@@ -405,6 +406,27 @@ func (m *Manager) VerifyWorkloadSteadyState(ctx context.Context, cluster *domain
 		pods, err := listWorkloadPods(ctx, client, namespace, selector)
 		if err != nil {
 			return nil, err
+		}
+		if len(pods) == 0 || normalizedKind == "Deployment" && len(pods) != report.DesiredReplicas {
+			steadySince = time.Time{}
+			if time.Now().After(deadline) {
+				report.Summary = "active pod set did not converge"
+				return report, nil
+			}
+			if !sleepContext(ctx, poll) {
+				return nil, ctx.Err()
+			}
+			continue
+		}
+		ids := make([]string, 0, len(pods))
+		for _, pod := range pods {
+			ids = append(ids, pod.Name+"/"+string(pod.UID))
+		}
+		sort.Strings(ids)
+		currentPods := strings.Join(ids, ",")
+		if currentPods != baselinePods {
+			steadySince = time.Time{}
+			baselinePods = currentPods
 		}
 		restarts := totalRestartCount(pods)
 		warningKeys, warningMessages, err := collectWarningEvents(ctx, client, namespace, normalizedKind, name, pods)
@@ -590,7 +612,7 @@ func listWorkloadPods(ctx context.Context, client kubernetes.Interface, namespac
 	sel := labels.SelectorFromSet(selector)
 	out := make([]corev1.Pod, 0, len(list.Items))
 	for i := range list.Items {
-		if sel.Matches(labels.Set(list.Items[i].Labels)) {
+		if list.Items[i].DeletionTimestamp == nil && sel.Matches(labels.Set(list.Items[i].Labels)) {
 			out = append(out, list.Items[i])
 		}
 	}
@@ -623,9 +645,9 @@ func collectWarningEvents(
 		}
 		return nil, nil, err
 	}
-	podNames := make(map[string]struct{}, len(pods))
+	podNames := make(map[string]string, len(pods))
 	for i := range pods {
-		podNames[pods[i].Name] = struct{}{}
+		podNames[pods[i].Name] = string(pods[i].UID)
 	}
 	keys := make(map[string]struct{})
 	messages := make(map[string]string)
@@ -646,14 +668,14 @@ func collectWarningEvents(
 	return keys, messages, nil
 }
 
-func eventTargetsWorkload(ev *corev1.Event, kind, name string, podNames map[string]struct{}) bool {
+func eventTargetsWorkload(ev *corev1.Event, kind, name string, podNames map[string]string) bool {
 	inv := ev.InvolvedObject
 	if strings.EqualFold(inv.Kind, kind) && inv.Name == name {
 		return true
 	}
 	if strings.EqualFold(inv.Kind, "Pod") {
-		_, ok := podNames[inv.Name]
-		return ok
+		uid, ok := podNames[inv.Name]
+		return ok && (uid == "" || inv.UID == "" || uid == string(inv.UID))
 	}
 	return false
 }

@@ -5,3 +5,4 @@
 ## B · scripts/eval-kind.ps1 -CheckOnly 已实测创建、Ready 与删除，无残留集群。去掉 -CheckOnly 执行完整评测。
 ## C · SQLite 和 PostgreSQL 16 临时库自动迁移、10 路 CAS、内容篡改拦截及超时隔离通过。agent 与 HTTP 测试通过。旧审批缺摘要需重新提案，启动时超过 30 分钟未完成的写入标记 needs_review，不自动重放。
 ## D · Go agent、HTTP、GitOps 本地模拟 API 测试和前端构建通过。真实 Kind Service 已验证生成逆向审批时资源不变，批准后才恢复旧选择器。PR 轮询与集群同步未做真实外部服务联调。
+## E · 客户端测试及真实 Kind 六项已知修复全部通过，副本变更重置稳定窗口

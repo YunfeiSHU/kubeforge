@@ -118,6 +118,17 @@ spec:
 	}
 }
 
+func TestWarningIdentity(t *testing.T) {
+	ev := &corev1.Event{InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: "web", UID: "old"}}
+	if eventTargetsWorkload(ev, "Deployment", "web", map[string]string{"web": "new"}) {
+		t.Fatal("retired pod event counted")
+	}
+	ev.InvolvedObject.UID = "new"
+	if !eventTargetsWorkload(ev, "Deployment", "web", map[string]string{"web": "new"}) {
+		t.Fatal("current warning ignored")
+	}
+}
+
 func TestVerifyWorkloadSteadyStateSuccess(t *testing.T) {
 	replicas := int32(2)
 	dep := &appsv1.Deployment{
@@ -148,7 +159,9 @@ func TestVerifyWorkloadSteadyStateSuccess(t *testing.T) {
 			ContainerStatuses: []corev1.ContainerStatus{{Name: "web", RestartCount: 0}},
 		},
 	}
-	client := fake.NewSimpleClientset(dep, pod)
+	second := pod.DeepCopy()
+	second.Name = "web-second"
+	client := fake.NewSimpleClientset(dep, pod, second)
 	mgr := NewManager(nil, false)
 
 	start := time.Now()
