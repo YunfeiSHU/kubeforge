@@ -102,11 +102,12 @@ export function WorkbenchPane({
   };
 
   const handleRollback = async (id: string) => {
-    if (!window.confirm('确认将此资源恢复到审批前的快照？若资源已变更，回滚将被拒绝。')) return;
+    if (!window.confirm('确认生成独立回滚审批单？审批通过后才会执行。')) return;
     setBusyId(id);
     setActionErr('');
     try {
-      const updated = await api.rollbackApproval(id, comment || 'Rolled back via Incident Workbench');
+      const updated = await api.rollbackApproval(id, comment || 'Requested rollback via Incident Workbench');
+      setSelectedApprovalId(updated.id);
       onApprovalUpdated(updated);
       setComment('');
       onRefreshAudit();
@@ -506,7 +507,7 @@ export function WorkbenchPane({
                             <span>
                               {busyId === activeApproval.id
                                 ? '回滚中...'
-                                : '确认回滚'}
+                                : '申请回滚'}
                             </span>
                           </button>
                         </>

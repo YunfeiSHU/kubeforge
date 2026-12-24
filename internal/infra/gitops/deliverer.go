@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +28,44 @@ type PRResult struct {
 type Deliverer struct {
 	cipher     *crypto.Cipher
 	httpClient *http.Client
+}
+
+// PullState reads only the configured repository, never an arbitrary PR URL.
+func (d *Deliverer) PullState(ctx context.Context, c *domain.Cluster, a *domain.ApprovalRequest) (string, error) {
+	number, err := strconv.Atoi(path.Base(a.PRURL))
+	if err != nil || number < 1 {
+		return "", domain.ErrInvalidInput
+	}
+	token, err := d.cipher.Decrypt(c.GitTokenEnc)
+	if err != nil {
+		return "", err
+	}
+	base := strings.TrimRight(c.GitAPIBaseURL, "/")
+	if base == "" {
+		base = "https://api.github.com"
+	}
+	var p struct {
+		Merged     bool
+		State      string
+		Head, Base struct{ Ref string }
+	}
+	if err = d.doJSON(ctx, http.MethodGet, fmt.Sprintf("%s/repos/%s/pulls/%d", base, strings.Trim(c.GitRepo, "/"), number), token, nil, &p); err != nil {
+		return "", err
+	}
+	branch := c.GitBranch
+	if branch == "" {
+		branch = "main"
+	}
+	if p.Head.Ref != "kubeforge/approval-"+a.ID[:min(8, len(a.ID))] || p.Base.Ref != branch {
+		return "", domain.ErrConflict
+	}
+	if p.Merged {
+		return "merged", nil
+	}
+	if p.State == "closed" {
+		return "closed", nil
+	}
+	return "open", nil
 }
 
 func NewDeliverer(cipher *crypto.Cipher) *Deliverer {

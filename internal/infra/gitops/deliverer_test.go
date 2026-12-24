@@ -13,6 +13,27 @@ import (
 	"github.com/kubeforge/k8s-dev-agent/pkg/crypto"
 )
 
+func TestPullState(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/repo/pulls/7" || r.Method != "GET" {
+			t.Error(r.URL.Path)
+		}
+		w.Write([]byte(`{"merged":true,"head":{"ref":"kubeforge/approval-12345678"},"base":{"ref":"main"}}`))
+	}))
+	defer srv.Close()
+	c := crypto.NewCipher("test")
+	token, _ := c.Encrypt("test")
+	cluster := &domain.Cluster{GitAPIBaseURL: srv.URL, GitRepo: "acme/repo", GitTokenEnc: token}
+	d := gitops.NewDeliverer(c)
+	a := &domain.ApprovalRequest{ID: "12345678", PRURL: srv.URL + "/pull/7"}
+	if st, err := d.PullState(context.Background(), cluster, a); err != nil || st != "merged" {
+		t.Fatal(st, err)
+	}
+	a.ID = "other"
+	if _, err := d.PullState(context.Background(), cluster, a); err == nil {
+		t.Fatal("accepted unrelated PR")
+	}
+}
 func TestCreateManifestPRFlow(t *testing.T) {
 	var calls []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

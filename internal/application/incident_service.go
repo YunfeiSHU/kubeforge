@@ -665,7 +665,16 @@ func (s *Service) RollbackApproval(ctx context.Context, approvalID, comment stri
 		}); ok {
 			output, rollbackErr = rb.Rollback(ctx, req)
 		} else {
-			output, rollbackErr = s.defaultRollback(ctx, req)
+			var child *domain.ApprovalRequest
+			child, rollbackErr = s.requestRollback(ctx, req)
+			if rollbackErr == nil {
+				req.RollbackStatus = "pending_approval"
+				if err := s.approvals.Update(ctx, req); err != nil {
+					return child, err
+				}
+				s.writeRollbackAudit(ctx, req, "pending_approval", "reverse approval "+child.ID)
+				return child, nil
+			}
 		}
 	}
 
@@ -689,32 +698,30 @@ func (s *Service) RollbackApproval(ctx context.Context, approvalID, comment stri
 	return req, nil
 }
 
-func (s *Service) defaultRollback(ctx context.Context, req *domain.ApprovalRequest) (string, error) {
+func (s *Service) requestRollback(ctx context.Context, req *domain.ApprovalRequest) (*domain.ApprovalRequest, error) {
 	if s.k8sMgr == nil || s.clusters == nil {
-		return "", fmt.Errorf("rollback executor not configured")
+		return nil, fmt.Errorf("rollback executor not configured")
 	}
 	cluster, err := s.clusters.GetByID(ctx, req.ClusterID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if !s.ValidateManifestWithPolicies(ctx, req.PreviousYAML).Valid {
-		return "", domain.ErrForbidden
+		return nil, domain.ErrForbidden
 	}
 	dry, err := s.k8sMgr.DryRunDiffWithMetadata(ctx, cluster, req.Namespace, req.PreviousYAML)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if req.TargetUID == "" || req.TargetUID != dry.TargetUID || req.ProjectedYAML == "" || req.ProjectedYAML != dry.PreviousYAML || dry.GitOpsManagedBy != "" {
-		return "", domain.ErrConflict
+		return nil, domain.ErrConflict
 	}
-	reverse := *req
-	reverse.ManifestYAML = req.PreviousYAML
-	reverse.TargetResourceVersion = dry.TargetResourceVersion
-	res, err := s.k8sMgr.ApplyApproved(ctx, cluster, &reverse)
-	if err != nil {
-		return "", err
+	expiry := time.Now().UTC().Add(30 * time.Minute)
+	child := &domain.ApprovalRequest{ID: "reverse-" + req.ID, SessionID: req.SessionID, ClusterID: req.ClusterID, Action: "k8s_apply_manifest", Namespace: req.Namespace, Summary: "Rollback " + req.ID, RiskLevel: domain.RiskL2Mutate, Status: domain.ApprovalPending, DeliveryChannel: agent.ChannelDirectApply, TargetKind: req.TargetKind, TargetName: req.TargetName, TargetUID: req.TargetUID, TargetResourceVersion: dry.TargetResourceVersion, ManifestYAML: req.PreviousYAML, PreviousYAML: dry.PreviousYAML, ProjectedYAML: dry.ProjectedYAML, UnifiedDiff: dry.UnifiedDiff, ExpiresAt: &expiry}
+	if err := s.approvals.Create(ctx, child); err != nil {
+		return nil, err
 	}
-	return strings.Join(res.Messages, "\n"), nil
+	return child, nil
 }
 
 func (s *Service) writeRollbackAudit(ctx context.Context, req *domain.ApprovalRequest, status, detail string) {

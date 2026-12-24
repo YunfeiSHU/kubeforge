@@ -115,7 +115,7 @@ func TestKindKnownRepairs(t *testing.T) {
 			p.TargetUID = dry.TargetUID
 			p.TargetResourceVersion = dry.TargetResourceVersion
 			p.DeliveryChannel = dry.DeliveryChannel
-			a, err := approvals.UpsertByRunStep(ctx, &domain.ApprovalRequest{Action: p.Action, RunID: in.RunID, ClusterID: ns, Namespace: ns, StepSeq: 1, TargetKind: p.TargetKind, TargetName: p.TargetName, ManifestYAML: p.ManifestYAML, TargetUID: p.TargetUID, TargetResourceVersion: p.TargetResourceVersion, DeliveryChannel: p.DeliveryChannel})
+			a, err := approvals.UpsertByRunStep(ctx, &domain.ApprovalRequest{PreviousYAML: dry.PreviousYAML, ProjectedYAML: dry.ProjectedYAML, Action: p.Action, RunID: in.RunID, ClusterID: ns, Namespace: ns, StepSeq: 1, TargetKind: p.TargetKind, TargetName: p.TargetName, ManifestYAML: p.ManifestYAML, TargetUID: p.TargetUID, TargetResourceVersion: p.TargetResourceVersion, DeliveryChannel: p.DeliveryChannel})
 			check(err)
 			p.ApprovalID = a.ID
 			_, err = approvals.TransitionStatusCAS(ctx, a.ID, a.Version, domain.ApprovalPending, domain.ApprovalExecuting, domain.ApprovalTransitionPatch{})
@@ -132,6 +132,21 @@ func TestKindKnownRepairs(t *testing.T) {
 				t.Fatalf("verification: %s", verification.Summary)
 			}
 			check(k.CheckRecovery(ctx, ns, s))
+			if s.TargetKind == "Service" {
+				_, err = approvals.TransitionStatusCAS(ctx, a.ID, a.Version+1, domain.ApprovalExecuting, domain.ApprovalExecuted, domain.ApprovalTransitionPatch{})
+				check(err)
+				svc := application.NewService(clusters, nil, nil, approvals, persistence.AuditRepo{Store: store}, manager, nil, cipher)
+				svc.ConfigurePhase3(nil, policies, nil, nil, nil)
+				child, err := svc.RollbackApproval(ctx, a.ID, "test")
+				check(err)
+				if child.ID == a.ID || child.Status != domain.ApprovalPending || child.UnifiedDiff == "" {
+					t.Fatal("missing reverse approval")
+				}
+				check(k.CheckRecovery(ctx, ns, s))
+				_, err = svc.ApproveAndExecute(ctx, child.ID, "confirmed")
+				check(err)
+				check(k.WaitForFaultVisible(ctx, ns, s))
+			}
 		})
 	}
 }

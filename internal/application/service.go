@@ -469,7 +469,19 @@ func (s *Service) ApproveAndExecuteWithOptions(ctx context.Context, approvalID, 
 	req.Status = domain.ApprovalExecuted
 	req.ExecutionOutput = execOutput
 	req.UpdatedAt = time.Now()
-	_ = s.approvals.Update(ctx, req)
+	if err := s.approvals.Update(ctx, req); err != nil {
+		return req, err
+	}
+	if parentID, ok := strings.CutPrefix(req.ID, "reverse-"); ok {
+		parent, err := s.approvals.GetByID(ctx, parentID)
+		if err != nil {
+			return req, err
+		}
+		parent.RollbackStatus = "rolled_back"
+		if err = s.approvals.Update(ctx, parent); err != nil {
+			return req, err
+		}
+	}
 
 	_ = s.audits.Create(ctx, &domain.AuditLog{
 		ID:        uuid.NewString(),

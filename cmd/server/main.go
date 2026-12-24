@@ -170,6 +170,7 @@ func main() {
 	cleanerCtx, cleanerCancel := context.WithCancel(context.Background())
 	defer cleanerCancel()
 	svc.StartExpiryCleaner(cleanerCtx, time.Minute)
+	svc.StartGitOpsMonitor(cleanerCtx, gitopsDeliverer)
 
 	router := httpiface.NewRouterWithOptions(svc, httpiface.RouterOptions{
 		ProviderName:       llmProvider.Name(),
