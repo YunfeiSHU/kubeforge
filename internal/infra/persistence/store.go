@@ -2,7 +2,10 @@ package persistence
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -226,6 +229,9 @@ func (s *Store) GetApprovalByID(ctx context.Context, id string) (*domain.Approva
 	if err != nil {
 		return nil, err
 	}
+	if m.ContentDigest == "" || m.ContentDigest != m.digest() {
+		return nil, domain.ErrConflict
+	}
 	return toDomainApproval(&m), nil
 }
 
@@ -386,6 +392,9 @@ func (s *Store) TransitionApprovalStatusCAS(ctx context.Context, id string, expe
 	if err != nil {
 		return nil, err
 	}
+	if current.ContentDigest == "" || current.ContentDigest != current.digest() {
+		return nil, domain.ErrConflict
+	}
 	if current.ExpiresAt != nil && now.After(current.ExpiresAt.UTC()) {
 		return nil, domain.ErrApprovalExpired
 	}
@@ -441,6 +450,20 @@ func (s *Store) ExpirePendingApprovals(ctx context.Context, now time.Time) (int6
 	return tx.RowsAffected, nil
 }
 
+func (a ApprovalModel) digest() string {
+	var expiry int64
+	if a.ExpiresAt != nil {
+		expiry = a.ExpiresAt.Unix()
+	}
+	data, _ := json.Marshal([]any{a.ID, a.RunID, a.StepSeq, a.ClusterID, a.Action, a.Namespace, a.TargetKind, a.TargetName, a.TargetUID, a.TargetResourceVersion, a.DeliveryChannel, a.GitOpsManagedBy, a.ManifestYAML, a.PreviousYAML, a.ProjectedYAML, a.UnifiedDiff, expiry})
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+// QuarantineStale never replays a write with an unknown outcome.
+func (s *Store) QuarantineStale(ctx context.Context, before time.Time) error {
+	return s.db.WithContext(ctx).Model(&ApprovalModel{}).Where("updated_at < ? AND (status IN ? OR rollback_status = ?)", before, []string{"executing", "approved"}, "rolling_back").Updates(map[string]any{"status": "needs_review", "execution_output": "unknown write outcome; reconcile live state before a new proposal", "version": gorm.Expr("version+1"), "rollback_status": gorm.Expr("CASE WHEN rollback_status = 'rolling_back' THEN 'needs_review' ELSE rollback_status END")}).Error
+}
+
 func approvalToModel(a *domain.ApprovalRequest) ApprovalModel {
 	var runID *string
 	if a.RunID != "" {
@@ -457,7 +480,7 @@ func approvalToModel(a *domain.ApprovalRequest) ApprovalModel {
 		v := a.ExpiresAt.UTC()
 		expiresAt = &v
 	}
-	return ApprovalModel{
+	model := ApprovalModel{
 		ID:                    a.ID,
 		SessionID:             a.SessionID,
 		ClusterID:             a.ClusterID,
@@ -490,6 +513,8 @@ func approvalToModel(a *domain.ApprovalRequest) ApprovalModel {
 		CreatedAt:             a.CreatedAt.UTC(),
 		UpdatedAt:             a.UpdatedAt.UTC(),
 	}
+	model.ContentDigest = model.digest()
+	return model
 }
 
 func toDomainApproval(m *ApprovalModel) *domain.ApprovalRequest {

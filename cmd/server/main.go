@@ -62,6 +62,10 @@ func main() {
 		os.Exit(1)
 	}
 	store := persistence.NewStore(db)
+	if err := store.QuarantineStale(context.Background(), time.Now().Add(-30*time.Minute)); err != nil {
+		slog.Error("recover approvals", "error", err)
+		os.Exit(1)
+	}
 
 	clusterRepo := persistence.ClusterRepo{Store: store}
 	sessionRepo := persistence.SessionRepo{Store: store}

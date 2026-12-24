@@ -63,6 +63,7 @@ type MessageModel struct {
 func (MessageModel) TableName() string { return "messages" }
 
 type ApprovalModel struct {
+	ContentDigest         string
 	ID                    string     `gorm:"primaryKey;size:64"`
 	SessionID             string     `gorm:"size:64;index;not null"`
 	ClusterID             string     `gorm:"size:64;index"`
