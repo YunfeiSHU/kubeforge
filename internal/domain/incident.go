@@ -22,6 +22,7 @@ const (
 	RunWaitingApproval RunStatus = "waiting_approval"
 	RunResuming        RunStatus = "resuming"
 	RunVerifying       RunStatus = "verifying"
+	RunAwaitingSync    RunStatus = "awaiting_sync"
 	RunAwaitingMerge   RunStatus = "awaiting_merge"
 	RunSucceeded       RunStatus = "succeeded"
 	RunFailed          RunStatus = "failed"

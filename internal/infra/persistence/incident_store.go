@@ -13,7 +13,7 @@ import (
 var activeRunStatuses = []string{
 	string(domain.RunQueued),
 	string(domain.RunRunning),
-	string(domain.RunWaitingApproval),
+	string(domain.RunWaitingApproval), string(domain.RunAwaitingMerge), string(domain.RunAwaitingSync),
 	string(domain.RunResuming),
 	string(domain.RunVerifying),
 }

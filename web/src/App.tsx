@@ -97,6 +97,7 @@ function runStatusTone(status: string): string {
       return 'border-slate-600 bg-slate-800/80 text-slate-300';
     case 'running':
       return 'border-sky-500/40 bg-sky-500/15 text-sky-200';
+    case 'awaiting_sync':
     case 'awaiting_merge':
     case 'waiting_approval':
       return 'border-amber-500/50 bg-amber-500/15 text-amber-200';
@@ -630,6 +631,14 @@ export default function App() {
       }
     }
   };
+
+  useEffect(() => {
+    if (!activeRun || !['awaiting_merge', 'awaiting_sync'].includes(activeRun.status)) return;
+    const timer = window.setInterval(() => {
+      if (activeRunIdRef.current === activeRun.id) void refreshRunState(activeRun.id);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [activeRun?.id, activeRun?.status]);
 
   const subscribeToRun = async (runId: string, afterSeq: number) => {
     runAbortRef.current?.abort();

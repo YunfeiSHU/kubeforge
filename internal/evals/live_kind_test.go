@@ -3,6 +3,7 @@ package evals_test
 import (
 	"context"
 	"errors"
+	"github.com/kubeforge/k8s-dev-agent/internal/infra/gitops"
 	"os"
 	"strings"
 	"testing"
@@ -22,7 +23,9 @@ import (
 )
 
 // Explicit opt-in. This test exercises known repairs and does not call a model.
-func TestKindKnownRepairs(t *testing.T) {
+func TestKindKnownRepairs(t *testing.T) { testKindRepairs(t, false) }
+func TestKindGitOps(t *testing.T)       { testKindRepairs(t, true) }
+func testKindRepairs(t *testing.T, managed bool) {
 	name := os.Getenv("KF_TEST_KIND_CONTEXT")
 	if name == "" {
 		t.Skip("requires dedicated Kind and kind get kubeconfig on stdin")
@@ -36,6 +39,9 @@ func TestKindKnownRepairs(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, s := range cases {
+		if managed && s.ID != "image-pull-typo" {
+			continue
+		}
 		t.Run(s.ID, func(t *testing.T) {
 			t.Parallel()
 			check := func(err error) {
@@ -79,10 +85,21 @@ func TestKindKnownRepairs(t *testing.T) {
 			cipher := crypto.NewCipher(uuid.NewString())
 			encrypted, err := cipher.Encrypt(string(raw))
 			check(err)
-			check(clusters.Create(ctx, &domain.Cluster{ID: ns, Name: ns, Source: "kubeconfig", ContextName: name, Namespace: ns, KubeconfigEnc: encrypted, Environment: domain.EnvDev, DeliveryMode: agent.ChannelDirectApply}))
+			cluster := &domain.Cluster{ID: ns, Name: ns, Source: "kubeconfig", ContextName: name, Namespace: ns, KubeconfigEnc: encrypted, Environment: domain.EnvDev, DeliveryMode: agent.ChannelDirectApply}
+			var remote *localGit
+			if managed {
+				remote = newLocalGit(t)
+				cluster.DeliveryMode = agent.ChannelGitOpsPR
+				cluster.GitRepo = "local/fixture"
+				cluster.GitAPIBaseURL = remote.URL
+				cluster.GitTokenEnc, err = cipher.Encrypt("fixture")
+				check(err)
+			}
+			check(clusters.Create(ctx, cluster))
 			manager := k8sclient.NewManager(cipher, false)
-			adapter := application.NewIncidentRuntimeAdapter(manager, clusters, policies, approvals, nil, nil, nil)
-			in := agent.IncidentRunInput{ClusterID: ns, Namespace: ns, TargetKind: s.TargetKind, TargetName: s.TargetName, RunID: uuid.NewString()}
+			deliverer := gitops.NewDeliverer(cipher)
+			adapter := application.NewIncidentRuntimeAdapter(manager, clusters, policies, approvals, nil, nil, deliverer)
+			in := agent.IncidentRunInput{SessionID: ns, ClusterID: ns, Namespace: ns, TargetKind: s.TargetKind, TargetName: s.TargetName, RunID: uuid.NewString()}
 			p := agent.RemediationProposal{Action: "apply_manifest", Namespace: ns, TargetKind: s.TargetKind, TargetName: s.TargetName}
 			docs, err := manifest.SplitYAMLDocuments(s.SetupYAML)
 			check(err)
@@ -115,11 +132,52 @@ func TestKindKnownRepairs(t *testing.T) {
 			p.TargetUID = dry.TargetUID
 			p.TargetResourceVersion = dry.TargetResourceVersion
 			p.DeliveryChannel = dry.DeliveryChannel
-			a, err := approvals.UpsertByRunStep(ctx, &domain.ApprovalRequest{PreviousYAML: dry.PreviousYAML, ProjectedYAML: dry.ProjectedYAML, Action: p.Action, RunID: in.RunID, ClusterID: ns, Namespace: ns, StepSeq: 1, TargetKind: p.TargetKind, TargetName: p.TargetName, ManifestYAML: p.ManifestYAML, TargetUID: p.TargetUID, TargetResourceVersion: p.TargetResourceVersion, DeliveryChannel: p.DeliveryChannel})
+			a, err := approvals.UpsertByRunStep(ctx, &domain.ApprovalRequest{SessionID: ns, PreviousYAML: dry.PreviousYAML, ProjectedYAML: dry.ProjectedYAML, Action: p.Action, RunID: in.RunID, ClusterID: ns, Namespace: ns, StepSeq: 1, TargetKind: p.TargetKind, TargetName: p.TargetName, ManifestYAML: p.ManifestYAML, TargetUID: p.TargetUID, TargetResourceVersion: p.TargetResourceVersion, DeliveryChannel: p.DeliveryChannel})
 			check(err)
 			p.ApprovalID = a.ID
 			_, err = approvals.TransitionStatusCAS(ctx, a.ID, a.Version, domain.ApprovalPending, domain.ApprovalExecuting, domain.ApprovalTransitionPatch{})
 			check(err)
+			if managed {
+				url, err := adapter.CreateGitOpsPR(ctx, in, &p)
+				check(err)
+				_, err = approvals.TransitionStatusCAS(ctx, a.ID, a.Version+1, domain.ApprovalExecuting, domain.ApprovalExecuted, domain.ApprovalTransitionPatch{PRURL: url})
+				check(err)
+				svc := application.NewService(clusters, nil, nil, approvals, persistence.AuditRepo{Store: store}, manager, nil, cipher)
+				runs := persistence.RunRepo{Store: store}
+				svc.AttachIncidentRuntime(runs, persistence.RunEventRepo{Store: store}, nil, nil, nil)
+				_, _, err = runs.CreateOrFindActive(ctx, &domain.AgentRun{ID: in.RunID, SessionID: ns, ClusterID: ns, Namespace: ns, TargetKind: p.TargetKind, TargetName: p.TargetName, Status: domain.RunAwaitingMerge})
+				check(err)
+				verify := func(want domain.RunStatus) {
+					t.Helper()
+					check(svc.ReconcileGitOps(ctx, deliverer, in.RunID))
+					run, err := runs.GetByID(ctx, in.RunID)
+					check(err)
+					if run.Status != want || (run.FinishedAt != nil) != (want == domain.RunSucceeded) {
+						t.Fatalf("expected %s, got %+v", want, run)
+					}
+				}
+				verify(domain.RunAwaitingMerge)
+				remote.merged.Store(true)
+				verify(domain.RunAwaitingSync)
+				if !errors.Is(k.CheckRecovery(ctx, ns, s), evals.ErrUnrepaired) {
+					t.Fatal("unexpected direct write")
+				}
+				content := remote.content.Load().(string)
+				if content != p.ManifestYAML {
+					t.Fatal("PR content mismatch")
+				}
+				// Independent controller simulation consumes exactly the file from the local PR.
+				check(k.ApplyManifest(ctx, ns, content))
+				verify(domain.RunSucceeded)
+				verify(domain.RunSucceeded)
+				logs, err := store.ListRecentAuditLogs(ctx, 10)
+				check(err)
+				if len(logs) != 1 || logs[0].Action != "gitops_verify" || remote.pulls.Load() != 1 {
+					t.Fatal("duplicate or missing audit/PR")
+				}
+				check(k.CheckRecovery(ctx, ns, s))
+				return
+			}
 			if p.Action == "rollout_undo" {
 				_, err = adapter.RolloutUndo(ctx, in, &p)
 			} else {

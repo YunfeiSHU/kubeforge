@@ -384,6 +384,9 @@ func (s *Service) applyRunOutcome(
 	patch := domain.RunStatusPatch{
 		FinishedAt: &now,
 	}
+	if status == domain.RunAwaitingMerge {
+		patch.FinishedAt = nil
+	}
 	if traceID := strings.TrimSpace(out.TraceID); traceID != "" {
 		patch.TraceID = &traceID
 	}
@@ -980,7 +983,7 @@ func isRunStreamStopEvent(ev *domain.RunEvent) bool {
 
 func isRunStreamDoneStatus(status domain.RunStatus) bool {
 	switch status {
-	case domain.RunAwaitingMerge, domain.RunWaitingApproval, domain.RunSucceeded, domain.RunFailed, domain.RunExpired, domain.RunAborted:
+	case domain.RunAwaitingSync, domain.RunAwaitingMerge, domain.RunWaitingApproval, domain.RunSucceeded, domain.RunFailed, domain.RunExpired, domain.RunAborted:
 		return true
 	default:
 		return false

@@ -215,6 +215,7 @@ export type RunStatus =
   | 'resuming'
   | 'verifying'
   | 'awaiting_merge'
+  | 'awaiting_sync'
   | 'succeeded'
   | 'failed'
   | 'expired'
