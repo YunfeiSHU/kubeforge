@@ -1,7 +1,9 @@
 # KubeForge Incident Agent
 
+第一次阅读建议从[项目导读：需求、系统架构与排障业务流程](docs/project-guide.zh-CN.md)开始。
+
 KubeForge Incident Agent 是一个面向 Kubernetes 生产故障的 **CloudWeGo Eino 7 节点 StateGraph 诊断与受控修复闭环 Agent**：
-自动完成 **确定性预检 → ReAct 证据链推理与变更溯源 → 修复方案与 Dry-Run Diff → Eino `Interrupt` 人工审批 → 审批放行后 `Resume` 双轨交付（Direct Apply / GitOps PR） → Rollout 稳态复核与一键回滚**，并内置 **Kind 6 场景故障注入评测基准**、**规则终态断言** 与 **LLM-as-a-Judge**。
+自动完成 **确定性预检 → ReAct 证据链推理与变更溯源 → 修复方案与 Dry-Run Diff → Eino `Interrupt` 人工审批 → 审批放行后 `Resume` 双轨交付（Direct Apply / GitOps PR） → Rollout 稳态复核与受控回退**，并内置 **Kind 6 场景故障注入评测基准**、**规则终态断言** 与 **LLM-as-a-Judge**。
 
 ## 核心架构
 
