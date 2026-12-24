@@ -56,6 +56,7 @@ type ClusterOps interface {
 
 // TrialResult captures one repeatable scenario execution and its hard/soft scores.
 type TrialResult struct {
+	PodEvidence         []string     `json:"pod_evidence,omitempty"`
 	VerificationSummary string       `json:"verification_summary,omitempty"`
 	WarningEvents       []string     `json:"warning_events,omitempty"`
 	RestartCountDelta   int          `json:"restart_count_delta,omitempty"`
@@ -514,6 +515,9 @@ func (r *KindRunner) runTrial(ctx context.Context, scenario ScenarioSpec, attemp
 		ruleEval.Passed = false
 		ruleEval.Summary += "; " + err.Error()
 		ruleEval.Results = append(ruleEval.Results, RuleResult{Type: "scenario_recovery", Detail: err.Error()})
+	}
+	if k, ok := r.cluster.(*KubectlClusterOps); ok {
+		result.PodEvidence = k.podEvidence(ctx, namespace)
 	}
 	result.RulesPassed = ruleEval.Passed
 	result.RuleSummary = ruleEval.Summary

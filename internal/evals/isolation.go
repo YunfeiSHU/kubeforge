@@ -147,7 +147,24 @@ func checkTrialScope(a *domain.ApprovalRequest, s ScenarioSpec, run, ns, cluster
 	if a.Action != "apply_manifest" && !(a.Action == "rollout_undo" && s.HasRegressionSplit()) {
 		return fmt.Errorf("action not allowed in trial")
 	}
+	if s.ID == "oom-killed-limit" {
+		if err := checkFixtureMemory(a.ProjectedYAML); err != nil {
+			return err
+		}
+	}
 	return manifest.CheckTarget(a.ManifestYAML, ns, s.TargetKind, s.TargetName)
+}
+
+// This fixture peaks above 100 MiB during shell command substitution.
+func checkFixtureMemory(raw string) error {
+	var d appsv1.Deployment
+	if yaml.Unmarshal([]byte(raw), &d) == nil && len(d.Spec.Template.Spec.Containers) == 1 {
+		limit := d.Spec.Template.Spec.Containers[0].Resources.Limits.Memory().Value()
+		if limit >= 128<<20 && limit <= 512<<20 {
+			return nil
+		}
+	}
+	return fmt.Errorf("original shell workload peaks above 100Mi; require bounded memory limit 128Mi to 512Mi")
 }
 
 // The manager creates only the known fixture types, never arbitrary kubectl input.

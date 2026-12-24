@@ -329,6 +329,11 @@ func (a *IncidentRuntimeAdapter) DryRunDiff(ctx context.Context, req agent.Remed
 		!strings.EqualFold(dry.TargetKind, proposal.TargetKind) {
 		return nil, fmt.Errorf("dry run requires the existing approved target")
 	}
+	if proposal.Action == "apply_manifest" && strings.EqualFold(dry.TargetKind, "Deployment") {
+		if err := checkRepairScope(dry.PreviousYAML, dry.ProjectedYAML); err != nil {
+			return nil, err
+		}
+	}
 	return &agent.DryRunResult{
 		PreparedManifest: proposal.ManifestYAML, TargetUID: dry.TargetUID, PreviousYAML: dry.PreviousYAML,
 		ProjectedYAML:         dry.ProjectedYAML,

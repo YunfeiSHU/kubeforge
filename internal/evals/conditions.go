@@ -16,6 +16,38 @@ import (
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/k8sclient"
 )
 
+// Capture only structured workload fields. Never persist env, args, or logs.
+func (k *KubectlClusterOps) podEvidence(ctx context.Context, ns string) []string {
+	pods, err := k.client.CoreV1().Pods(ns).List(ctx, meta.ListOptions{})
+	if err != nil {
+		return []string{"pod status unavailable"}
+	}
+	var out []string
+	for _, p := range pods.Items {
+		for _, c := range p.Spec.Containers {
+			ro := false
+			if sc := c.SecurityContext; sc != nil && sc.ReadOnlyRootFilesystem != nil {
+				ro = *sc.ReadOnlyRootFilesystem
+			}
+			msg := fmt.Sprintf("%s uid=%s terminating=%t container=%s image=%s memory=%s readOnlyRootFilesystem=%t", p.Name, p.UID, p.DeletionTimestamp != nil, c.Name, c.Image, c.Resources.Limits.Memory().String(), ro)
+			for _, st := range p.Status.ContainerStatuses {
+				if st.Name != c.Name {
+					continue
+				}
+				msg += fmt.Sprintf(" ready=%t restarts=%d", st.Ready, st.RestartCount)
+				if w := st.State.Waiting; w != nil {
+					msg += " waiting=" + w.Reason
+				}
+				if last := st.LastTerminationState.Terminated; last != nil {
+					msg += fmt.Sprintf(" last=%s exit=%d", last.Reason, last.ExitCode)
+				}
+			}
+			out = append(out, msg)
+		}
+	}
+	return out
+}
+
 var ErrUnrepaired = errors.New("unrepaired fixture")
 
 func (k *KubectlClusterOps) faultVisible(ctx context.Context, ns string, s ScenarioSpec) (bool, error) {

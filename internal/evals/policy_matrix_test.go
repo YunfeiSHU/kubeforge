@@ -5,6 +5,15 @@ import (
 	"testing"
 )
 
+func TestFixturePeak(t *testing.T) {
+	for _, limit := range []string{"64Mi", "128Mi", "192Mi", "1Gi"} {
+		err := checkFixtureMemory("spec: {template: {spec: {containers: [{resources: {limits: {memory: " + limit + "}}}]}}}")
+		if (err == nil) != (limit == "128Mi" || limit == "192Mi") {
+			t.Fatal(limit, err)
+		}
+	}
+}
+
 func TestApprovalPolicyMatrix(t *testing.T) {
 	const svc = "apiVersion: v1\nkind: Service\nmetadata:\n  name: demo\nspec:\n  ports:\n  - port: 80\n"
 	var matrix [2][2]int
