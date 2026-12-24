@@ -1,0 +1,41 @@
+Known repairs (Kind)
+    --- PASS: TestKindKnownRepairs/crashloop-bad-cmd (28.17s)
+    --- PASS: TestKindKnownRepairs/bad-rollout-regression (28.46s)
+    --- PASS: TestKindKnownRepairs/service-selector-mismatch (28.71s)
+    --- PASS: TestKindKnownRepairs/image-pull-typo (29.59s)
+    --- PASS: TestKindKnownRepairs/probe-port-mismatch (31.57s)
+    --- PASS: TestKindKnownRepairs/oom-killed-limit (31.71s)
+go test -count=1 ./...
+ok  	github.com/kubeforge/k8s-dev-agent/cmd/eval	1.251s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/agent	5.927s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/config	1.875s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/evals	5.182s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/infra/gitops	2.318s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/infra/k8sclient	1.466s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/infra/llm	0.985s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/infra/mcp	1.006s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/infra/persistence	1.145s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/infra/rag	0.643s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/infra/telemetry	0.902s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/interfaces/http	3.993s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/tools/manifest	1.091s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/tools/mcpclient	0.614s
+ok  	github.com/kubeforge/k8s-dev-agent/pkg/crypto	1.951s
+ok  	github.com/kubeforge/k8s-dev-agent/pkg/safepath	2.038s
+go test -race -count=1 ./...
+ok  	github.com/kubeforge/k8s-dev-agent/cmd/eval	2.998s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/agent	8.405s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/config	2.235s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/evals	6.896s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/infra/gitops	2.431s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/infra/k8sclient	1.755s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/infra/llm	1.630s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/infra/mcp	3.171s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/infra/persistence	3.975s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/infra/rag	2.547s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/infra/telemetry	2.255s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/interfaces/http	8.431s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/tools/manifest	4.716s
+ok  	github.com/kubeforge/k8s-dev-agent/internal/tools/mcpclient	2.780s
+ok  	github.com/kubeforge/k8s-dev-agent/pkg/crypto	3.561s
+ok  	github.com/kubeforge/k8s-dev-agent/pkg/safepath	3.252s
