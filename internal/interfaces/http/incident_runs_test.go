@@ -252,6 +252,33 @@ func TestIncidentRunInFlightDeduplication(t *testing.T) {
 	}
 }
 
+func TestIncidentTraceMetricsAndTree(t *testing.T) {
+	env := setupIncidentTestEnv(t, &mockIncidentRunner{})
+	ctx := context.Background()
+	now := time.Now().UTC()
+	run, _, err := env.runRepo.CreateOrFindActive(ctx, &domain.AgentRun{ID: "trace-test", TraceID: "trace", SessionID: "session", ClusterID: "cluster-1", Namespace: "default", TargetKind: "Deployment", TargetName: "web", Status: domain.RunWaitingApproval, CreatedAt: now, UpdatedAt: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = env.runRepo.UpdateMetrics(ctx, run.ID, 100, 20, 25, 0.001); err != nil {
+		t.Fatal(err)
+	}
+	for _, span := range []*domain.TraceSpan{
+		{SpanID: "root", Kind: "agent", Name: "root", LatencyMs: 30},
+		{SpanID: "model", ParentSpanID: "root", Kind: "llm", Name: "chat", LatencyMs: 12, InputTokens: 100, CachedTokens: 25, OutputTokens: 20, CostUSD: 0.001},
+	} {
+		span.TraceID, span.RunID, span.StartedAt, span.Status = run.TraceID, run.ID, now, "ok"
+		if err = env.traceRepo.Create(ctx, span); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := doJSONRequest(t, env.router, http.MethodGet, "/api/v1/runs/"+run.ID+"/trace", "")
+	var got application.RunTrace
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil || len(got.Tree) != 1 || got.Tree[0].Span.SpanID != "root" || len(got.Tree[0].Children) != 1 || got.Tree[0].Children[0].Span.SpanID != "model" || got.TotalLatencyMs != 30 || got.KVCacheHitRatio != 0.25 || got.EstimatedCostUSD != 0.001 || got.OutputTokens != 20 || got.InputTokens != 100 || got.CachedTokens != 25 {
+		t.Fatal(rec.Body.String())
+	}
+}
+
 func TestIncidentRunStreamLastEventIDReplay(t *testing.T) {
 	ctx := context.Background()
 	runner := &mockIncidentRunner{}
