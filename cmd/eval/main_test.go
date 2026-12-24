@@ -29,4 +29,13 @@ func TestWriteReportBeforeFailure(t *testing.T) {
 	if err := writeReport(opts, r, 1); err != nil {
 		t.Fatal(err)
 	}
+	r.Results = append(r.Results, r.Results[0])
+	r.Stats.PassedTrials = 2
+	if !errors.Is(writeReport(opts, r, 2), errTrialFailed) {
+		t.Fatal("duplicate accepted")
+	}
+	opts.outputMD = opts.outputJSON
+	if writeReport(opts, r, 2) == nil {
+		t.Fatal("overlapping paths accepted")
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -113,6 +114,19 @@ func run(opts cliOptions) error {
 
 func writeReport(opts cliOptions, report *evals.BenchmarkReport, expected int) error {
 	report.ScenariosDir = opts.scenariosDir
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range info.Settings {
+			switch s.Key {
+			case "vcs.revision":
+				report.Revision = s.Value
+			case "vcs.modified":
+				report.Dirty = s.Value == "true"
+			}
+		}
+	}
+	if opts.outputMD != "" && strings.EqualFold(filepath.Clean(opts.outputMD), filepath.Clean(opts.outputJSON)) {
+		return fmt.Errorf("reports must have distinct paths")
+	}
 	md := report.Markdown()
 	fmt.Fprint(os.Stdout, md)
 
@@ -129,6 +143,14 @@ func writeReport(opts cliOptions, report *evals.BenchmarkReport, expected int) e
 		if err := writeOutputFile(opts.outputJSON, raw); err != nil {
 			return err
 		}
+	}
+	seen := map[string]bool{}
+	for _, r := range report.Results {
+		key := fmt.Sprintf("%s/%d", r.ScenarioID, r.Attempt)
+		if !r.Passed || r.Error != "" || seen[key] {
+			return errTrialFailed
+		}
+		seen[key] = true
 	}
 	if expected <= 0 || len(report.Results) != expected || report.Stats.PassedTrials != len(report.Results) {
 		return errTrialFailed

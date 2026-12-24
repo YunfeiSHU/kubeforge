@@ -123,6 +123,8 @@ type BenchmarkStats struct {
 
 // BenchmarkReport is the serializable output of a Kind evaluation run.
 type BenchmarkReport struct {
+	Revision     string         `json:"revision,omitempty"`
+	Dirty        bool           `json:"dirty"`
 	Mode         string         `json:"mode"`
 	RunAt        time.Time      `json:"run_at"`
 	ScenariosDir string         `json:"scenarios_dir,omitempty"`
@@ -145,7 +147,7 @@ func (r *BenchmarkReport) Markdown() string {
 	if r == nil {
 		return ""
 	}
-	return RenderMarkdownReport(r.Stats, r.Results)
+	return RenderMarkdownReport(r.Stats, r.Results) + fmt.Sprintf("\nBuild revision %s (dirty=%t)\n", r.Revision, r.Dirty)
 }
 
 // ComputeBenchmarkStats calculates Pass@1, Pass@k (at least one success among k),
