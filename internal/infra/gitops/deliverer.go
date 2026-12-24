@@ -5,15 +5,18 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/kubeforge/k8s-dev-agent/internal/domain"
+	"github.com/kubeforge/k8s-dev-agent/internal/tools/manifest"
 	"github.com/kubeforge/k8s-dev-agent/pkg/crypto"
 )
 
@@ -23,6 +26,8 @@ type PRResult struct {
 	PRNumber int    `json:"pr_number"`
 	PRURL    string `json:"pr_url"`
 }
+
+var errMissingFile = errors.New("repository file not found")
 
 // Deliverer turns an approved L2 Kubernetes manifest into a GitOps Pull Request (GitHub REST API).
 type Deliverer struct {
@@ -132,11 +137,34 @@ func (d *Deliverer) CreateManifestPR(ctx context.Context, cluster *domain.Cluste
 	prefix := strings.Trim(strings.TrimSpace(cluster.GitPathPrefix), "/")
 	filePath := path.Join(prefix, ns, fmt.Sprintf("approval-%s.yaml", shortID))
 	commitMsg := fmt.Sprintf("chore(k8s): %s [kubeforge:%s]", req.Summary, shortID)
-	if err := d.doJSON(ctx, http.MethodPut, fmt.Sprintf("%s/repos/%s/contents/%s", apiBase, repo, filePath), token, map[string]any{
+	payload := map[string]any{
 		"message": commitMsg,
 		"content": base64.StdEncoding.EncodeToString([]byte(req.ManifestYAML)),
 		"branch":  newBranch,
-	}, nil); err != nil {
+	}
+	// Incident changes, including undo, must replace a single desired object.
+	// Read the exact base commit used for this branch and use the blob SHA as CAS.
+	if req.TargetName != "" || req.TargetKind != "" {
+		if err := manifest.CheckTarget(req.ManifestYAML, ns, req.TargetKind, req.TargetName); err != nil {
+			return nil, err
+		}
+		filePath = path.Join(prefix, ns, strings.ToLower(req.TargetKind)+"-"+req.TargetName+".yaml")
+		var file struct {
+			SHA     string
+			Content []byte
+		}
+		endpoint := fmt.Sprintf("%s/repos/%s/contents/%s?ref=%s", apiBase, repo, filePath, url.QueryEscape(refResp.Object.SHA))
+		err := d.doJSON(ctx, http.MethodGet, endpoint, token, nil, &file)
+		if err == nil {
+			if file.SHA == "" || manifest.CheckTarget(string(file.Content), ns, req.TargetKind, req.TargetName) != nil {
+				return nil, domain.ErrConflict
+			}
+			payload["sha"] = file.SHA
+		} else if !errors.Is(err, errMissingFile) {
+			return nil, err
+		}
+	}
+	if err := d.doJSON(ctx, http.MethodPut, fmt.Sprintf("%s/repos/%s/contents/%s", apiBase, repo, filePath), token, payload, nil); err != nil {
 		return nil, fmt.Errorf("commit manifest %q: %w", filePath, err)
 	}
 
@@ -157,6 +185,9 @@ func (d *Deliverer) CreateManifestPR(ctx context.Context, cluster *domain.Cluste
 		return nil, fmt.Errorf("create pull request: %w", err)
 	}
 
+	if prResp.Number < 1 || path.Base(prResp.HTMLURL) != strconv.Itoa(prResp.Number) {
+		return nil, fmt.Errorf("invalid pull request response")
+	}
 	return &PRResult{
 		Branch:   newBranch,
 		FilePath: filePath,
@@ -191,6 +222,9 @@ func (d *Deliverer) doJSON(ctx context.Context, method, url, token string, paylo
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode == http.StatusNotFound && method == http.MethodGet && strings.Contains(req.URL.Path, "/contents/") {
+		return errMissingFile
+	}
 	if resp.StatusCode >= 400 {
 		errText, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		return fmt.Errorf("git api %s %s failed (%d): %s", method, url, resp.StatusCode, strings.TrimSpace(string(errText)))

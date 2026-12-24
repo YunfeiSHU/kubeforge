@@ -3,20 +3,15 @@ package application
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"time"
+
 	"github.com/google/uuid"
 	"github.com/kubeforge/k8s-dev-agent/internal/domain"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/gitops"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/k8sclient"
-	"log/slog"
-	"reflect"
-	"sigs.k8s.io/yaml"
-	"time"
 )
 
-func syncedSpec(projected, live string) bool {
-	var x, y struct{ Spec map[string]any }
-	return yaml.Unmarshal([]byte(projected), &x) == nil && yaml.Unmarshal([]byte(live), &y) == nil && len(x.Spec) > 0 && reflect.DeepEqual(x.Spec, y.Spec)
-}
 func (s *Service) StartGitOpsMonitor(ctx context.Context, d *gitops.Deliverer) {
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
@@ -101,17 +96,7 @@ func (s *Service) ReconcileGitOps(ctx context.Context, d *gitops.Deliverer, id s
 		default:
 			return domain.ErrConflict
 		}
-		synced := func() (bool, error) {
-			live, err := s.k8sMgr.GetResourceYAML(ctx, c, a.TargetKind, a.TargetName, a.Namespace)
-			if err != nil {
-				return false, err
-			}
-			var identity struct{ Metadata struct{ UID string } }
-			if yaml.Unmarshal([]byte(live), &identity) != nil || identity.Metadata.UID != a.TargetUID {
-				return false, domain.ErrConflict
-			}
-			return syncedSpec(a.ProjectedYAML, live), nil
-		}
+		synced := func() (bool, error) { return s.k8sMgr.MatchesProjection(ctx, c, a) }
 		if ok, e := synced(); !ok {
 			return e
 		}

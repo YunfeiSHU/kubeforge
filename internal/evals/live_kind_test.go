@@ -3,7 +3,6 @@ package evals_test
 import (
 	"context"
 	"errors"
-	"github.com/kubeforge/k8s-dev-agent/internal/infra/gitops"
 	"os"
 	"strings"
 	"testing"
@@ -16,6 +15,7 @@ import (
 	"github.com/kubeforge/k8s-dev-agent/internal/config"
 	"github.com/kubeforge/k8s-dev-agent/internal/domain"
 	"github.com/kubeforge/k8s-dev-agent/internal/evals"
+	"github.com/kubeforge/k8s-dev-agent/internal/infra/gitops"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/k8sclient"
 	"github.com/kubeforge/k8s-dev-agent/internal/infra/persistence"
 	"github.com/kubeforge/k8s-dev-agent/internal/tools/manifest"
@@ -39,7 +39,7 @@ func testKindRepairs(t *testing.T, managed bool) {
 		t.Fatal(err)
 	}
 	for _, s := range cases {
-		if managed && s.ID != "image-pull-typo" {
+		if managed && s.ID != "image-pull-typo" && s.ID != "bad-rollout-regression" {
 			continue
 		}
 		t.Run(s.ID, func(t *testing.T) {
@@ -88,7 +88,7 @@ func testKindRepairs(t *testing.T, managed bool) {
 			cluster := &domain.Cluster{ID: ns, Name: ns, Source: "kubeconfig", ContextName: name, Namespace: ns, KubeconfigEnc: encrypted, Environment: domain.EnvDev, DeliveryMode: agent.ChannelDirectApply}
 			var remote *localGit
 			if managed {
-				remote = newLocalGit(t)
+				remote = newLocalGit(t, s.SetupV2YAML)
 				cluster.DeliveryMode = agent.ChannelGitOpsPR
 				cluster.GitRepo = "local/fixture"
 				cluster.GitAPIBaseURL = remote.URL

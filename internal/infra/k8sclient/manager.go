@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -567,12 +568,43 @@ func (m *Manager) ListResources(ctx context.Context, c *domain.Cluster, kind, na
 
 // GetResourceYAML fetches a single K8s resource (built-in or CR) as clean YAML, redacting Secret data.
 func (m *Manager) GetResourceYAML(ctx context.Context, c *domain.Cluster, kind, name, namespace string) (string, error) {
+	obj, err := m.resourceObject(ctx, c, kind, name, namespace)
+	if err != nil {
+		return "", err
+	}
+	return sanitizeResourceForInspection(obj), nil
+}
+
+// MatchesProjection uses the complete object, independent of LLM context limits.
+func (m *Manager) MatchesProjection(ctx context.Context, c *domain.Cluster, a *domain.ApprovalRequest) (bool, error) {
+	obj, err := m.resourceObject(ctx, c, a.TargetKind, a.TargetName, a.Namespace)
+	if err != nil {
+		return false, err
+	}
+	if a.TargetUID == "" || string(obj.GetUID()) != a.TargetUID {
+		return false, domain.ErrConflict
+	}
+	var expected unstructured.Unstructured
+	raw, err := sigsyaml.YAMLToJSON([]byte(a.ProjectedYAML))
+	if err != nil {
+		return false, err
+	}
+	if err := expected.UnmarshalJSON(raw); err != nil {
+		return false, err
+	}
+	spec, found, err := unstructured.NestedMap(expected.Object, "spec")
+	if err != nil || !found || len(spec) == 0 {
+		return false, domain.ErrInvalidInput
+	}
+	return reflect.DeepEqual(spec, obj.Object["spec"]), nil
+}
+func (m *Manager) resourceObject(ctx context.Context, c *domain.Cluster, kind, name, namespace string) (*unstructured.Unstructured, error) {
 	if strings.TrimSpace(name) == "" {
-		return "", fmt.Errorf("%w: resource name is required", domain.ErrInvalidInput)
+		return nil, fmt.Errorf("%w: resource name is required", domain.ErrInvalidInput)
 	}
 	b, err := m.getBundle(c)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if namespace == "" {
 		namespace = c.Namespace
@@ -583,7 +615,7 @@ func (m *Manager) GetResourceYAML(ctx context.Context, c *domain.Cluster, kind, 
 
 	mapping, err := m.resolveDynamicMapping(b, kind)
 	if err != nil {
-		return "", fmt.Errorf("resolve resource %q: %w", kind, err)
+		return nil, fmt.Errorf("resolve resource %q: %w", kind, err)
 	}
 	var dr dynamic.ResourceInterface
 	if mapping.Scope.Name() == meta.RESTScopeNameNamespace {
@@ -594,9 +626,9 @@ func (m *Manager) GetResourceYAML(ctx context.Context, c *domain.Cluster, kind, 
 
 	obj, err := dr.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return sanitizeResourceForInspection(obj), nil
+	return obj, nil
 }
 
 func summarizeUnstructured(obj *unstructured.Unstructured) string {
