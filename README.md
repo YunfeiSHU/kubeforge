@@ -4,9 +4,13 @@
 
 [项目导读与架构图](docs/project-guide.zh-CN.md) · [真实验收记录](docs/acceptance-2026-12-24/README.md) · [两轮评测对比](docs/acceptance-2026-12-24/comparison.md) · [GitOps 接入与回退](docs/acceptance-2026-12-24/gitops.md)
 
-![KubeForge 深色工作台，正在审批 nginx 就绪探针从 8080 到 80 的单字段变更](docs/workbench.png)
+## 真实故障排查视频
 
-截图来自 Playwright 在独立 Kind 集群中的真实操作。nginx 进程已经启动，但就绪探针访问了错误端口。审批后 Pod 从 0/1 恢复至 1/1，EndpointSlice 后端就绪，集群内访问 Service 返回 HTTP 200。
+[观看完整 MP4 · 49 秒 · 中文字幕](https://raw.githubusercontent.com/YunfeiSHU/kubeforge/main/docs/demo.mp4) · [仓库内视频文件](docs/demo.mp4)
+
+[![Playwright 实录：从 nginx 探针告警、Agent 取证、审批到服务恢复](docs/demo.gif)](https://raw.githubusercontent.com/YunfeiSHU/kubeforge/main/docs/demo.mp4)
+
+视频来自 Playwright 在独立 Kind 集群中的真实操作。nginx 进程已经启动，但就绪探针访问了错误端口。审批后 Pod 从 0/1 恢复至 1/1，EndpointSlice 后端就绪，集群内访问 Service 返回 HTTP 200。视频剪去了 20 秒稳态等待，保留了原始操作和复核结果。
 
 ## 本地启动
 
