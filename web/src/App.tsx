@@ -1232,7 +1232,13 @@ export default function App() {
                 </div>
               </div>
               {clusterStatus[selectedCluster.id] && (
-                <div className="mt-1 truncate font-mono text-slate-400">
+                <div
+                  role="status"
+                  data-testid="cluster-connection-result"
+                  className={`mt-2 max-h-44 select-text overflow-y-auto whitespace-pre-wrap break-words font-mono text-xs [overflow-wrap:anywhere] ${
+                    clusterStatus[selectedCluster.id].startsWith('ERR:') ? 'text-rose-300' : 'text-slate-300'
+                  }`}
+                >
                   {clusterStatus[selectedCluster.id]}
                 </div>
               )}
