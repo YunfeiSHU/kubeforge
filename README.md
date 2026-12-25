@@ -1,20 +1,61 @@
 # KubeForge Incident Agent
 
-第一次阅读建议从[项目导读：需求、系统架构与排障业务流程](docs/project-guide.zh-CN.md)开始。
+用中文描述 Kubernetes 故障，查看 Agent 收集的证据和建议修改的 YAML，在审批后跟踪修复结果。KubeForge 支持直接应用变更，也能为 GitOps 托管的资源创建 PR。
 
-KubeForge Incident Agent 是一个面向 Kubernetes 生产故障的 **CloudWeGo Eino 7 节点 StateGraph 诊断与受控修复闭环 Agent**：
-自动完成 **确定性预检 → ReAct 证据链推理与变更溯源 → 修复方案与 Dry-Run Diff → Eino `Interrupt` 人工审批 → 审批放行后 `Resume` 双轨交付（Direct Apply / GitOps PR） → Rollout 稳态复核与受控回退**，并内置 **Kind 6 场景故障注入评测基准**、**规则终态断言** 与 **LLM-as-a-Judge**。
+[项目导读与架构图](docs/project-guide.zh-CN.md) · [真实验收记录](docs/acceptance-2026-12-24/README.md) · [两轮评测对比](docs/acceptance-2026-12-24/comparison.md) · [GitOps 接入与回退](docs/acceptance-2026-12-24/gitops.md)
 
-## 核心架构
+![KubeForge 深色工作台，正在审批 nginx 就绪探针从 8080 到 80 的单字段变更](docs/workbench.png)
 
-- **Eino 7 节点 StateGraph 编排**：`DeterministicPreflight → ContextAssembler → LLMPlanner → ReadOnlyToolsNode → DryRunPolicyGate → ResumeExecutor → PostFixVerifier`，原生 `compose.Interrupt / Resume` + `SQLCheckPointStore` 断点持久化。
-- **三层熔断**：L1 步数预算、L2 工具签名 SHA-256 防重、L3 Tool/LLM/Run 分层超时。
-- **KV Cache 友好上下文工程**：Static Prefix（系统 Prompt + 冻结工具 Schema）字节级恒定；三阶梯压缩（YAML/日志瘦身 → Tool Result Clearing → 兜底摘要）；结构化 Incident Runbook 混合检索。
-- **极简单库持久化**：本地零配置纯 Go **SQLite**，生产无缝切换 **PostgreSQL 16 + `pgvector` + `tsvector`**；会话、Checkpoint、审批单、事件流、Trace、Runbook 共享 ACID 事务。
-- **高危变更防线**：静态合规 + 动态策略门禁、Server-Side Apply Dry-Run Unified Diff、审批单 TTL + DB 乐观锁 CAS、集群 `resourceVersion` 防漂移校验、`PreviousYAML` 回滚快照。
-- **GitOps 双轨交付**：自动嗅探 Argo CD / Flux 托管工作负载；托管资源强制走 PR，避免与 Self-Heal 冲突。
-- **只读 MCP Client 与 OTel GenAI**：通过 `mcp.yaml` 挂载外部只读观测源（Prometheus / Loki）；Eino Callback 生成 `k8s_agent.run → node → gen_ai.chat/tool` 树状 Trace，采集 `cached_tokens`、KV Cache 命中率与成本，本地 `trace_spans` + 可选 OTLP 双写。
-- **Web 三栏排障工作台**：Run 列表、实时 SSE 推理轨迹与 OTel 瀑布图、证据 / Diff 审批 / 复核回滚面板。
+截图来自 Playwright 在独立 Kind 集群中的真实操作。nginx 进程已经启动，但就绪探针访问了错误端口。审批后 Pod 从 0/1 恢复至 1/1，EndpointSlice 后端就绪，集群内访问 Service 返回 HTTP 200。
+
+## 本地启动
+
+准备 Go 1.26、Node.js 22.12+ 和 npm。要诊断真实集群，还需可用的 Kubernetes 上下文及对应权限。
+
+1. 首次配置时将 [.env.example](.env.example) 复制为 `.env`，保留已有配置。填写 `KF_LLM_BASE_URL`、`KF_LLM_MODEL` 和 `KF_LLM_API_KEY`。未接入真实模型时请检查健康接口的提供方，避免把离线演示当成真实诊断。
+2. 在存入集群凭据前设置独立的 `KF_SECURITY_ENCRYPTION_KEY` 并妥善保存。默认使用 SQLite，可通过 `KF_DB_DRIVER` 和 `KF_DB_DSN` 切换 PostgreSQL。不要提交本地密钥、数据库或 kubeconfig。
+3. 分别从仓库根目录打开两个终端。
+
+**后端**
+
+```bash
+go run ./cmd/server
+```
+
+**前端**
+
+```bash
+cd web
+npm ci
+npm run dev
+```
+
+访问 [工作台](http://localhost:5173) 和 [服务健康检查](http://127.0.0.1:8080/api/v1/health)。初次使用建议接入只读测试集群，点击“测试连接”，再新建排障任务。可先尝试“检查这个 Deployment 的副本、事件和探针，只诊断，不修改资源”。
+
+## 一次排障如何执行
+
+| 阶段 | 系统行为 | 审核重点 |
+| --- | --- | --- |
+| 取证 | Eino 状态图组织预检、Runbook 检索、模型规划与只读工具调用 | 目标集群和命名空间是否正确，证据是否充分 |
+| 提案 | 对单个已有对象执行策略检查和 Server-Side Apply 预演 | 对比原始快照、提案和预演结果，拒绝无关变更 |
+| 审批 | 挂起任务并持久化检查点，批准或拒绝后恢复执行 | 审批有效期、内容摘要、资源 UID 和版本 |
+| 直接交付 | 应用变更后观察活动副本、重启、告警和就绪后端 | 写入成功并不代表服务已恢复。符合条件的快照回退需独立审批 |
+| GitOps 交付 | 创建 PR，依次等待合并和外部控制器同步，再验证配置与稳态 | 监控器默认每 30 秒检查，进入等待同步后限时 15 分钟 |
+| 复盘 | SSE 时间线记录任务进度，Trace 展示耗时和模型用量，审计记录操作 | 诊断完成、审批执行和实际恢复是不同结果 |
+
+外部 MCP 工具需要显式允许列表和只读配置。生产接入前应核对 RBAC、API 认证、加密密钥和 Git 仓库布局。详见[应用入口](cmd/server/main.go)及[配置说明](config.yaml)。
+
+## 验收结果
+
+| 指标 | 6406924 | 1c3efc1 |
+| --- | ---: | ---: |
+| 功能及稳态通过 | 16/18 | 18/18 |
+| 三次全过的场景 | 4/6 | 6/6 |
+| 功能与 Judge 同时通过 | 16/18 | 17/18 |
+| Judge 均分 | 87.28 | 92.50 |
+| 平均 KV Cache 命中率 | 69.63% | 69.67% |
+
+最新正式基准使用 deepseek-chat。探针场景第 2 次修复符合恢复规则，Judge 将故障端口误作目标端口，保留原始 60 分。每个场景仅三次，不能据此推断长期可靠性。GitOps 另用本地 Git API 和模拟同步器连接真实 Kind 验证，未覆盖实际 Argo CD 或 Flux 部署。
 
 ## Kind 6 场景故障注入评测基准
 
@@ -31,48 +72,20 @@ KubeForge Incident Agent 是一个面向 Kubernetes 生产故障的 **CloudWeGo 
 
 评测指标：`Pass@1`、`Pass@k`、`Pass^k`（连续 k 次全通过率）、审批门禁触发率、平均步数、平均 KV Cache 命中率、平均单次成本（USD）；无真实 LLM Provider 时 Judge 自动降级为确定性关键词兜底并标记 `judge_mode: "heuristic_fallback"`。
 
-```bash
-# 仅校验 6 个场景并打印执行计划（不连接集群）
-go run ./cmd/eval --dry-run
-# 等价 Makefile 入口
-make eval-dry-run
-
-# 在本地 Kind 集群执行全量场景（repeat=3 计算 Pass@1 / Pass^3）并输出报告
-go run ./cmd/eval --repeat 3 \
-  --kubeconfig ~/.kube/config --context kind-kind \
-  --output-md bin/eval-report.md --output-json bin/eval-report.json
-make eval-kind EVAL_CONTEXT=kind-kind EVAL_KUBECONFIG="$HOME/.kube/config"
-```
-
-若评测进程无 Docker 套接字权限，可由宿主 Kind 命令传递临时导出。PowerShell 示例使用同一个专用集群，评测入口还会校验本地回环地址及控制平面节点身份。
+### 复现评测
 
 ```powershell
-kind get kubeconfig --name kf-test | .\bin\kubeforge-eval.exe --kind-export-stdin --context kind-kf-test --kubeconfig .\bin\kf-test.kubeconfig --repeat 3 --output-md bin/eval-report.md --output-json bin/eval-report.json
+# 仅打印执行计划
+go run ./cmd/eval --dry-run --repeat 3
+
+# 需要 Docker、Kind 和 kubectl。检查临时集群创建与清理
+./scripts/eval-kind.ps1 -CheckOnly
+
+# 执行六场景各三次，会调用配置的模型并可能产生费用
+./scripts/eval-kind.ps1 -Repeat 3 -Output bin/eval-report
 ```
 
-### 验收与变更限制
-
-- 故障清单按 KubeForge 自管资源初始化，使用相同的 SSA field manager，不允许强制接管其他控制器拥有的字段。外部托管对象需另做冲突与 GitOps 验收。
-- 真实评测需要本机独立 Kind 集群、显式上下文和 kubeconfig。评测器核对 Kind 导出的 API 地址和 CA，使用 Kind 管理凭据创建隔离命名空间、故障资源和 RBAC。Agent 仅使用本轮命名空间的短期令牌。请仅运行可信的场景清单。
-- `kind-v2` 报告的 `passed` 由故障观测、合规审批执行、运行终态、复核及资源规则共同决定，清理失败也计为失败。`combined_passed` 另要求 Judge 通过。新旧报告不可直接混算。直接执行编译出的 eval 程序时，退出码 0 表示全部通过，1 表示存在失败或缺失试验，2 表示参数、初始化或报告错误。
-- 审批写入限单个已存在的命名空间对象。旧审批缺少 UID 或版本时请重新提案。GitOps 创建 PR 后状态为 `awaiting_merge`，合并和同步需另行确认。快照回滚限已执行的 Direct Apply，要求当前对象与原预演结果相符。回滚失败后请重新诊断。
-- MCP 只注册 `allowed_tools` 显式列出且通过只读筛选的工具。设置 `read_only_only: false` 的服务器不会向 L0 暴露工具。外部服务仍需配置只读凭据。
-
-## 快速开始
-
-```bash
-# 1. 启动后端（默认零配置 SQLite + 内置 Demo Provider；配置 KF_LLM_API_KEY 后接入真实模型）
-go run ./cmd/server
-
-# 2. 启动前端三栏排障工作台
-cd web && npm install && npm run dev
-
-# 3. 可选：切换 PostgreSQL + pgvector
-docker compose -f deploy/docker/docker-compose.yaml up -d
-# KF_DB_DRIVER=postgres KF_DB_DSN=postgres://kubeforge:kubeforge@localhost:5432/kubeforge?sslmode=disable
-```
-
-服务默认监听 `http://127.0.0.1:8080`，前端工作台访问 `http://localhost:5173`。
+脚本创建专用集群并在结束时清理。评测器为每次试验创建独立命名空间，以短期受限凭据执行 Agent，在合规检查后自动审批。仅运行可信场景。生成的 Markdown 和 JSON 分别用于阅读和逐条核验。功能通过字段为 `passed`，同时要求 Judge 通过时看 `combined_passed`。评测中的自动审批不能替代人工交互验收。
 
 ## 目录结构
 
