@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { DiffEditor } from '@monaco-editor/react';
+import { Maximize2, Minimize2, X } from 'lucide-react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -19,13 +19,18 @@ import { GovernancePane } from './GovernancePane';
 import type { ApprovalRequest, ApprovalStatus, AuditLog } from '../types';
 
 interface Props {
+  tab: 'approvals' | 'governance';
+  setTab: (tab: Props['tab']) => void;
+  wide: boolean;
+  expand: () => void;
+  close: () => void;
   approvals: ApprovalRequest[];
   auditLogs: AuditLog[];
   onApprovalUpdated: (updated: ApprovalRequest) => void;
   onRefreshAudit: () => void;
 }
 
-type DiffView = 'projected' | 'manifest' | 'unified';
+type DiffView = 'previous' | 'projected' | 'manifest' | 'unified';
 
 function describeExpiry(expiresAt?: string) {
   if (!expiresAt) {
@@ -49,28 +54,40 @@ function describeExpiry(expiresAt?: string) {
 }
 
 export function WorkbenchPane({
+  tab,
+  setTab,
+  wide,
+  expand,
+  close,
   approvals,
   auditLogs,
   onApprovalUpdated,
   onRefreshAudit,
 }: Props) {
-  const [tab, setTab] = useState<'approvals' | 'governance'>('approvals');
   const [selectedApprovalId, setSelectedApprovalId] = useState('');
-  const [diffView, setDiffView] = useState<DiffView>('projected');
+  const [diffView, setDiffView] = useState<DiffView>('unified');
   const [comment, setComment] = useState('');
   const [busyId, setBusyId] = useState('');
   const [actionErr, setActionErr] = useState('');
-  const monacoReady = true;
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!approvals.some((a) => a.status === 'pending' && a.expires_at)) return;
+    const timer = setInterval(() => tick((v) => v + 1), 1000);
+    return () => clearInterval(timer);
+  }, [approvals]);
 
-  const activeApproval =
-    approvals.find((a) => a.id === selectedApprovalId) ?? approvals[0] ?? null;
+  const activeApproval = approvals.find((a) => a.id === selectedApprovalId) ?? approvals[0] ?? null;
   const pendingCount = approvals.filter((a) => a.status === 'pending').length;
   const isGitOps = Boolean(
-    activeApproval &&
-      (activeApproval.delivery_channel === 'gitops_pr' || activeApproval.gitops_managed_by)
+    activeApproval && (activeApproval.delivery_channel === 'gitops_pr' || activeApproval.gitops_managed_by),
   );
   const expiry = describeExpiry(activeApproval?.expires_at);
 
+  useEffect(() => {
+    setComment('');
+    setActionErr('');
+    setDiffView(activeApproval?.unified_diff ? 'unified' : 'manifest');
+  }, [activeApproval?.id]);
   const handleApprove = async (id: string) => {
     setBusyId(id);
     setActionErr('');
@@ -131,7 +148,7 @@ export function WorkbenchPane({
           }`}
         >
           <GitCompare className="h-3.5 w-3.5" />
-          <span>审批与变更</span>
+          <span>变更审批</span>
           {pendingCount > 0 && (
             <span
               data-testid="pending-approval-count"
@@ -150,10 +167,15 @@ export function WorkbenchPane({
           }`}
         >
           <Shield className="h-3.5 w-3.5" />
-          <span>治理与 Runbook</span>
+          <span>治理</span>
+        </button>
+        <button className="ml-auto" title={wide ? '还原' : '展开面板'} onClick={expand}>
+          {wide ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+        </button>
+        <button title="关闭面板" className="ml-3" onClick={close}>
+          <X size={17} />
         </button>
       </div>
-
       {tab === 'approvals' && (
         <div className="flex flex-1 flex-col overflow-hidden" data-testid="approval-panel">
           {approvals.length === 0 ? (
@@ -161,8 +183,7 @@ export function WorkbenchPane({
               <ShieldAlert className="mb-3 h-10 w-10 text-slate-700" />
               <p className="text-sm font-medium text-slate-300">暂无待处理变更审批单</p>
               <p className="mt-1 max-w-sm text-xs text-slate-500">
-                Incident Run 调用 <code className="text-sky-400">propose_remediation</code>{' '}
-                后，会在此展示 PreviousYAML 与 ProjectedYAML 的安全 Diff、交付通道与人工审批门禁。
+                生成修复方案后，可在这里检查变更差异和交付方式。
               </p>
             </div>
           ) : (
@@ -285,8 +306,8 @@ export function WorkbenchPane({
                               expiry.expired
                                 ? 'text-rose-300'
                                 : expiry.soon
-                                ? 'text-amber-300'
-                                : 'text-slate-200'
+                                  ? 'text-amber-300'
+                                  : 'text-slate-200'
                             }`}
                           >
                             {expiry.label}
@@ -317,8 +338,8 @@ export function WorkbenchPane({
                               activeApproval.rollback_status === 'rolled_back'
                                 ? 'bg-emerald-500/15 text-emerald-300'
                                 : activeApproval.rollback_status === 'rollback_failed'
-                                ? 'bg-rose-500/15 text-rose-300'
-                                : 'bg-slate-800 text-slate-300'
+                                  ? 'bg-rose-500/15 text-rose-300'
+                                  : 'bg-slate-800 text-slate-300'
                             }`}
                           >
                             {activeApproval.rollback_status}
@@ -365,9 +386,16 @@ export function WorkbenchPane({
                     <div className="flex items-center justify-between pt-0.5 text-[11px] text-slate-400">
                       <span className="flex items-center gap-1">
                         <FileDiff className="h-3.5 w-3.5 text-sky-400" />
-                        <span>Diff 视图</span>
+                        <span>YAML</span>
                       </span>
                       <div className="flex overflow-hidden rounded border border-slate-700">
+                        <button
+                          className="px-2"
+                          aria-pressed={diffView === 'previous'}
+                          onClick={() => setDiffView('previous')}
+                        >
+                          变更前
+                        </button>
                         {activeApproval.projected_yaml && (
                           <button
                             type="button"
@@ -378,19 +406,20 @@ export function WorkbenchPane({
                                 : 'bg-slate-950 text-slate-400'
                             }`}
                           >
-                            Projected Diff
+                            预演结果
                           </button>
                         )}
                         <button
                           type="button"
                           onClick={() => setDiffView('manifest')}
                           className={`px-2 py-0.5 ${
-                            diffView === 'manifest' || (diffView === 'projected' && !activeApproval.projected_yaml)
+                            diffView === 'manifest' ||
+                            (diffView === 'projected' && !activeApproval.projected_yaml)
                               ? 'bg-sky-600 text-white'
                               : 'bg-slate-950 text-slate-400'
                           }`}
                         >
-                          原始 Manifest
+                          完整 YAML
                         </button>
                         <button
                           type="button"
@@ -399,52 +428,48 @@ export function WorkbenchPane({
                             diffView === 'unified' ? 'bg-sky-600 text-white' : 'bg-slate-950 text-slate-400'
                           }`}
                         >
-                          UnifiedDiff
+                          变更对比
                         </button>
                       </div>
                     </div>
                   </div>
 
-                  {diffView === 'unified' ? (
-                    <div className="flex-1 overflow-auto bg-slate-950 p-3" data-testid="unified-diff-view">
-                      <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-slate-300">
-                        {activeApproval.unified_diff || '# 暂无 Unified Diff'}
-                      </pre>
-                    </div>
-                  ) : (
-                    <div className="flex-1 overflow-hidden">
-                      {monacoReady ? (
-                        <DiffEditor
-                          height="100%"
-                          language="yaml"
-                          theme="vs-dark"
-                          original={activeApproval.previous_yaml || '# (New resource - not yet in cluster)\n'}
-                          modified={
-                            diffView === 'projected' && activeApproval.projected_yaml
-                              ? activeApproval.projected_yaml
-                              : activeApproval.manifest_yaml
-                          }
-                          options={{
-                            readOnly: true,
-                            renderSideBySide: false,
-                            minimap: { enabled: false },
-                            fontSize: 12,
-                            scrollBeyondLastLine: false,
-                          }}
-                        />
-                      ) : (
+                  <div
+                    className="codeview"
+                    data-testid={diffView === 'unified' ? 'unified-diff-view' : 'yaml-view'}
+                  >
+                    {(
+                      (diffView === 'unified'
+                        ? activeApproval.unified_diff
+                        : diffView === 'previous'
+                          ? activeApproval.previous_yaml
+                          : diffView === 'manifest'
+                            ? activeApproval.manifest_yaml
+                            : activeApproval.projected_yaml) || '暂无内容'
+                    )
+                      .split('\n')
+                      .map((line, i) => (
                         <div
-                          data-testid="monaco-loading"
-                          className="flex h-full items-center justify-center text-[11px] text-slate-500"
+                          key={i}
+                          className={
+                            diffView !== 'unified'
+                              ? ''
+                              : line.startsWith('+')
+                                ? 'added'
+                                : line.startsWith('-')
+                                  ? 'removed'
+                                  : line.startsWith('@@')
+                                    ? 'hunk'
+                                    : ''
+                          }
                         >
-                          正在加载本地 Monaco Diff 引擎...
+                          <span>{i + 1}</span>
+                          {line}
                         </div>
-                      )}
-                    </div>
-                  )}
-
+                      ))}
+                  </div>
                   {activeApproval.status === 'pending' && (
-                    <div className="flex items-center gap-2 border-t border-slate-800 bg-slate-900/80 p-3">
+                    <div className="decision">
                       <input
                         value={comment}
                         onChange={(e) => setComment(e.target.value)}
@@ -458,13 +483,14 @@ export function WorkbenchPane({
                         className="flex items-center gap-1 rounded-lg border border-rose-800 bg-rose-950/60 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-900/60 disabled:opacity-50"
                       >
                         <XCircle className="h-3.5 w-3.5" />
-                        <span>{busyId === activeApproval.id ? '处理中...' : 'Reject'}</span>
+                        <span>{busyId === activeApproval.id ? '处理中...' : '拒绝'}</span>
                       </button>
                       <button
                         type="button"
                         data-testid="approve-button"
+                        aria-label={isGitOps ? '批准并创建 PR' : '批准并执行'}
                         onClick={() => void handleApprove(activeApproval.id)}
-                        disabled={busyId === activeApproval.id}
+                        disabled={expiry.expired || busyId === activeApproval.id}
                         className="flex items-center gap-1 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" />
@@ -472,48 +498,50 @@ export function WorkbenchPane({
                           {busyId === activeApproval.id
                             ? '执行中...'
                             : isGitOps
-                            ? 'Approve & Create PR'
-                            : 'Approve & Apply'}
+                              ? '批准并创建 PR'
+                              : '批准并执行'}
                         </span>
                       </button>
                     </div>
                   )}
 
-                  {activeApproval.status === 'executed' && activeApproval.delivery_channel === 'direct_apply' &&
-                    !activeApproval.gitops_managed_by && !activeApproval.pr_url && activeApproval.previous_yaml &&
-                    (!activeApproval.rollback_status || ['none', 'rolled_back'].includes(activeApproval.rollback_status)) && (
-                    <div className="flex items-center gap-2 border-t border-slate-800 bg-slate-900/80 p-3">
-                      {activeApproval.rollback_status === 'rolled_back' ? (
-                        <div className="flex flex-1 items-center gap-2 text-xs text-emerald-300">
-                          <CheckCircle2 className="h-4 w-4" />
-                          <span>已通过 PreviousYAML 快照完成一键回滚</span>
-                        </div>
-                      ) : (
-                        <>
-                          <input
-                            value={comment}
-                            onChange={(e) => setComment(e.target.value)}
-                            placeholder="回滚备注（可选）..."
-                            className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
-                          />
-                          <button
-                            type="button"
-                            data-testid="rollback-button"
-                            onClick={() => void handleRollback(activeApproval.id)}
-                            disabled={busyId === activeApproval.id}
-                            className="flex items-center gap-1 rounded-lg border border-amber-700 bg-amber-950/60 px-3.5 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-900/60 disabled:opacity-50"
-                          >
-                            <RotateCcw className={`h-3.5 w-3.5 ${busyId === activeApproval.id ? 'animate-spin' : ''}`} />
-                            <span>
-                              {busyId === activeApproval.id
-                                ? '回滚中...'
-                                : '申请回滚'}
-                            </span>
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  )}
+                  {activeApproval.status === 'executed' &&
+                    activeApproval.delivery_channel === 'direct_apply' &&
+                    !activeApproval.gitops_managed_by &&
+                    !activeApproval.pr_url &&
+                    activeApproval.previous_yaml &&
+                    (!activeApproval.rollback_status ||
+                      ['none', 'rolled_back'].includes(activeApproval.rollback_status)) && (
+                      <div className="flex items-center gap-2 border-t border-slate-800 bg-slate-900/80 p-3">
+                        {activeApproval.rollback_status === 'rolled_back' ? (
+                          <div className="flex flex-1 items-center gap-2 text-xs text-emerald-300">
+                            <CheckCircle2 className="h-4 w-4" />
+                            <span>已通过 PreviousYAML 快照完成一键回滚</span>
+                          </div>
+                        ) : (
+                          <>
+                            <input
+                              value={comment}
+                              onChange={(e) => setComment(e.target.value)}
+                              placeholder="回滚备注（可选）..."
+                              className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              data-testid="rollback-button"
+                              onClick={() => void handleRollback(activeApproval.id)}
+                              disabled={busyId === activeApproval.id}
+                              className="flex items-center gap-1 rounded-lg border border-amber-700 bg-amber-950/60 px-3.5 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-900/60 disabled:opacity-50"
+                            >
+                              <RotateCcw
+                                className={`h-3.5 w-3.5 ${busyId === activeApproval.id ? 'animate-spin' : ''}`}
+                              />
+                              <span>{busyId === activeApproval.id ? '回滚中...' : '申请回滚'}</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
                 </>
               )}
             </div>
@@ -521,9 +549,7 @@ export function WorkbenchPane({
         </div>
       )}
 
-      {tab === 'governance' && (
-        <GovernancePane auditLogs={auditLogs} onRefreshAudit={onRefreshAudit} />
-      )}
+      {tab === 'governance' && <GovernancePane auditLogs={auditLogs} onRefreshAudit={onRefreshAudit} />}
     </div>
   );
 }

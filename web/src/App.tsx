@@ -1,5 +1,39 @@
+import { PaneDivider } from './components/PaneDivider';
+function historyTime(raw: string) {
+  const d = new Date(raw);
+  const today = d.toDateString() === new Date().toDateString();
+  return d.toLocaleString('zh-CN', {
+    month: today ? undefined : '2-digit',
+    day: today ? undefined : '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+function ChangePreview({ diff }: { diff: string }) {
+  const lines = diff.split('\n');
+  const from = lines.filter((l) => l.startsWith('-') && !l.startsWith('---'));
+  const to = lines.filter((l) => l.startsWith('+') && !l.startsWith('+++'));
+  if (from.length !== 1 || to.length !== 1) return null;
+  const before = from[0].slice(1).trim(),
+    after = to[0].slice(1).trim();
+  if (!before || !after || before.length + after.length > 110) return null;
+  return (
+    <div className="delta">
+      <code>{before}</code>→<code>{after}</code>
+    </div>
+  );
+}
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Box,
+  Layers,
+  BookOpen,
+  ShieldCheck,
+  PanelLeft,
+  PanelRight,
+  Search,
+  X,
   Activity,
   AlertTriangle,
   Bot,
@@ -87,7 +121,7 @@ function mergeApprovals(base: ApprovalRequest[], incoming: ApprovalRequest[]): A
   for (const item of base) map.set(item.id, item);
   for (const item of incoming) map.set(item.id, item);
   return Array.from(map.values()).sort(
-    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
   );
 }
 
@@ -124,7 +158,21 @@ function RunStatusBadge({ status }: { status: string }) {
       className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] ${runStatusTone(status)}`}
     >
       {live && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />}
-      {status}
+      {(
+        {
+          queued: '排队中',
+          running: '排障中',
+          waiting_approval: '等待审批',
+          resuming: '恢复中',
+          verifying: '复核中',
+          awaiting_merge: '等待合并',
+          awaiting_sync: '等待同步',
+          succeeded: '已完成',
+          failed: '失败',
+          expired: '已过期',
+          aborted: '已中止',
+        } as Record<string, string>
+      )[status] || status}
     </span>
   );
 }
@@ -291,7 +339,11 @@ function RunEventCard({ event }: { event: RunEvent }) {
           <ShieldAlert className="h-3.5 w-3.5 text-amber-300" />
           <span className="font-semibold text-amber-200">等待人工审批（L2 变更门禁）</span>
           <span className="rounded border border-amber-700/50 bg-amber-950/40 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">
-            {channel === 'gitops_pr' ? 'GitOps PR' : channel === 'direct_apply' ? 'Direct Apply' : channel || '—'}
+            {channel === 'gitops_pr'
+              ? 'GitOps PR'
+              : channel === 'direct_apply'
+                ? 'Direct Apply'
+                : channel || '—'}
           </span>
           {meta}
         </div>
@@ -385,7 +437,9 @@ function RunEventCard({ event }: { event: RunEvent }) {
       >
         <div className="flex flex-wrap items-center gap-2">
           <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-          <span className="font-semibold text-emerald-200">排障任务完成</span>
+          <span className="font-semibold text-emerald-200">
+            {status === 'succeeded' ? '任务完成' : status === 'failed' ? '任务失败' : '任务状态更新'}
+          </span>
           <RunStatusBadge status={status} />
           <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
             tokens {inputTokens}↑ {outputTokens}↓
@@ -498,7 +552,51 @@ export default function App() {
   const [startingRun, setStartingRun] = useState(false);
   const [runNotice, setRunNotice] = useState('');
   const [runError, setRunError] = useState('');
-  const [traceExpanded, setTraceExpanded] = useState(true);
+
+  const [traceExpanded, setTraceExpanded] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [query, setQuery] = useState('');
+  const [left, setLeft] = useState(window.innerWidth >= 960);
+  const [right, setRight] = useState(window.innerWidth >= 1200);
+  const [wide, setWide] = useState(false);
+  const [panel, setPanel] = useState<'approvals' | 'governance'>('approvals');
+  const search = useRef<HTMLInputElement>(null);
+  const showPanel = (p: typeof panel) => {
+    setPanel(p);
+    setRight(true);
+    if (window.innerWidth < 960) setLeft(false);
+  };
+  const [draftCluster, setDraftCluster] = useState('');
+  const composeRun = () => {
+    setDraftCluster(selectedClusterId);
+    setRunError('');
+    setCreating(true);
+    if (window.innerWidth < 960) setLeft(false);
+  };
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setLeft(true);
+        if (window.innerWidth < 960) setRight(false);
+        requestAnimationFrame(() => search.current?.focus());
+      }
+      if (e.key === 'Escape') {
+        setCreating(false);
+        setWide(false);
+        if (window.innerWidth < 960) {
+          setLeft(false);
+          setRight(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, []);
+  const match = (s: string) => s.toLowerCase().includes(query.trim().toLowerCase());
+  const visibleRuns = runs.filter((r) => match([r.user_prompt, r.target_name, r.namespace, r.id].join(' ')));
+  const visibleSessions = sessions.filter((s) => match(s.title || ''));
+  const proposal = approvals.find((a) => a.run_id === activeRunId && a.status === 'pending');
 
   // Legacy Session chat state
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -517,19 +615,15 @@ export default function App() {
   const activeKindRef = useRef<'run' | 'session' | ''>('');
   const runLastSeqRef = useRef(0);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
-  const timelineEndRef = useRef<HTMLDivElement | null>(null);
 
-  const activeRun = useMemo(
-    () => runs.find((run) => run.id === activeRunId) ?? null,
-    [runs, activeRunId]
-  );
+  const activeRun = useMemo(() => runs.find((run) => run.id === activeRunId) ?? null, [runs, activeRunId]);
   const activeSession = useMemo(
     () => sessions.find((session) => session.id === activeSessionId) ?? null,
-    [sessions, activeSessionId]
+    [sessions, activeSessionId],
   );
   const selectedCluster = useMemo(
     () => clusters.find((cluster) => cluster.id === selectedClusterId) ?? null,
-    [clusters, selectedClusterId]
+    [clusters, selectedClusterId],
   );
 
   const appendRunEvent = (event: RunEvent) => {
@@ -587,7 +681,7 @@ export default function App() {
       incoming = pending.filter(
         (approval) =>
           (approval.run_id && approval.run_id === run.id) ||
-          (run.session_id && approval.session_id === run.session_id)
+          (run.session_id && approval.session_id === run.session_id),
       );
     } catch {
       // pending endpoint unavailable; fall back to session detail
@@ -597,9 +691,7 @@ export default function App() {
         const detail = await api.getSession(run.session_id);
         const sessionApprovals = (detail.approvals ?? []).filter(
           (approval) =>
-            !approval.run_id ||
-            approval.run_id === run.id ||
-            approval.session_id === run.session_id
+            !approval.run_id || approval.run_id === run.id || approval.session_id === run.session_id,
         );
         incoming = mergeApprovals(incoming, sessionApprovals);
       } catch {
@@ -611,9 +703,13 @@ export default function App() {
         const relevant = prev.filter(
           (approval) =>
             (approval.run_id && approval.run_id === run.id) ||
-            (run.session_id && approval.session_id === run.session_id)
+            (run.session_id && approval.session_id === run.session_id),
         );
-        return mergeApprovals(relevant, incoming);
+        const all = mergeApprovals(relevant, incoming);
+        const own = new Set(all.filter((a) => a.run_id === run.id).map((a) => a.id));
+        return all.filter(
+          (a) => own.has(a.id) || (!a.run_id && a.id.startsWith('reverse-') && own.has(a.id.slice(8))),
+        );
       });
     }
   };
@@ -662,7 +758,7 @@ export default function App() {
             void refreshRunState(runId);
           }
         },
-        { afterSeq, signal: controller.signal }
+        { afterSeq, signal: controller.signal },
       );
     } catch (err) {
       if ((err as Error).name !== 'AbortError' && activeRunIdRef.current === runId) {
@@ -677,12 +773,15 @@ export default function App() {
   };
 
   const selectRun = async (id: string) => {
+    setTraceExpanded(false);
+    if (innerWidth < 960) setLeft(false);
     chatAbortRef.current?.abort();
     runAbortRef.current?.abort();
     activeRunIdRef.current = id;
     activeSessionIdRef.current = '';
     activeKindRef.current = 'run';
     runLastSeqRef.current = 0;
+    setApprovals([]);
     setActiveKind('run');
     setActiveRunId(id);
     setActiveSessionId('');
@@ -714,11 +813,13 @@ export default function App() {
   };
 
   const selectSession = async (id: string) => {
+    if (innerWidth < 960) setLeft(false);
     runAbortRef.current?.abort();
     chatAbortRef.current?.abort();
     activeRunIdRef.current = '';
     activeSessionIdRef.current = id;
     activeKindRef.current = 'session';
+    setApprovals([]);
     setActiveKind('session');
     setActiveSessionId(id);
     setActiveRunId('');
@@ -788,7 +889,7 @@ export default function App() {
           setApprovals(pending);
         }
       } catch {
-        // backend may still be starting
+        setRunError('无法读取工作台数据，请检查后端连接或认证后重新加载。');
       }
     };
     void loadInitial();
@@ -802,8 +903,18 @@ export default function App() {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, streamContent, liveTools]);
 
-  useEffect(() => {
-    timelineEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  const reportIntro = useMemo(() => {
+    const done = [...runEvents]
+      .reverse()
+      .find((e) => e.event_type === 'done' && sval(parsePayload(e.payload_json), 'final_report'));
+    if (!done) return '';
+    return sval(parsePayload(done.payload_json), 'final_report')
+      .split('\n')
+      .filter((l) => l.trim() && !l.startsWith('#') && !l.startsWith('|'))
+      .slice(0, 2)
+      .join(' ')
+      .replace(/[*#]/g, '')
+      .slice(0, 210);
   }, [runEvents]);
 
   const handleStartRun = async (promptOverride?: string) => {
@@ -813,11 +924,14 @@ export default function App() {
     setRunError('');
     setRunNotice('');
     try {
-      let sessionId = activeKindRef.current === 'session' ? activeSessionIdRef.current : '';
+      let sessionId =
+        activeKindRef.current === 'session' && draftCluster === selectedClusterId
+          ? activeSessionIdRef.current
+          : '';
       if (!sessionId) {
         const created = await api.createSession({
           title: prompt.slice(0, 48),
-          cluster_id: selectedClusterId,
+          cluster_id: draftCluster,
           mode: 'debug',
         });
         setSessions((prev) => [created, ...prev]);
@@ -825,7 +939,7 @@ export default function App() {
       }
       const response = await api.startIncidentRun({
         session_id: sessionId,
-        cluster_id: selectedClusterId,
+        cluster_id: draftCluster,
         namespace: runNamespace.trim(),
         target_kind: runTargetKind.trim(),
         target_name: runTargetName.trim(),
@@ -836,12 +950,15 @@ export default function App() {
       setRunNotice(
         response.deduplicated
           ? `命中去重：已复用活跃 Run ${response.run_id}`
-          : `已创建排障 Run ${response.run_id}`
+          : `已创建排障 Run ${response.run_id}`,
       );
       void api
         .listSessions()
         .then(setSessions)
         .catch(() => {});
+      setCreating(false);
+      setQuery('');
+      showPanel('approvals');
       await selectRun(response.run_id);
     } catch (err) {
       setRunError(err instanceof Error ? err.message : String(err));
@@ -979,7 +1096,7 @@ export default function App() {
               break;
           }
         },
-        controller.signal
+        controller.signal,
       );
       if (activeSessionIdRef.current === targetSessionId) {
         const detail = await api.getSession(targetSessionId);
@@ -1024,43 +1141,50 @@ export default function App() {
     }
   };
 
-  const clusterName = (id: string) => clusters.find((cluster) => cluster.id === id)?.name ?? (id || '未绑定集群');
+  const clusterName = (id: string) =>
+    clusters.find((cluster) => cluster.id === id)?.name ?? (id || '未绑定集群');
 
   return (
-    <div
-      data-testid="app-shell"
-      className="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100"
-    >
-      {/* Left: Cluster + Incident Run launcher + Runs & Sessions */}
-      <aside
-        data-testid="left-pane"
-        className="flex w-[336px] shrink-0 flex-col border-r border-slate-800 bg-slate-900/50"
-      >
-        <div className="border-b border-slate-800 px-4 py-3">
-          <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/20 text-sky-400">
-              <Boxes className="h-5 w-5" />
-            </div>
-            <div className="min-w-0">
-              <h1 className="text-sm font-bold tracking-tight text-slate-100">KubeForge Incident</h1>
-              <p className="truncate text-[11px] text-slate-400">K8s 故障诊断与受控修复工作台</p>
-            </div>
-          </div>
-          {health && (
-            <div className="mt-2.5 flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-950/70 px-2 py-1 text-[10px] text-slate-400">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              <span className="truncate">{health.llm_provider}</span>
-              <span className="ml-auto font-mono text-slate-500">{health.db_driver}</span>
-            </div>
-          )}
-        </div>
-
+    <div data-testid="app-shell" className="forge flex overflow-hidden text-slate-100">
+      <nav className="rail" aria-label="工作台导航">
+        <Box size={30} className="brand" />
+        <button
+          title="排障工作台"
+          aria-pressed={left}
+          onClick={() => {
+            setLeft(!left);
+            if (innerWidth < 960) setRight(false);
+          }}
+        >
+          <Activity />
+        </button>
+        <button title="接入集群" onClick={() => setClusterModalOpen(true)}>
+          <Layers />
+        </button>
+        <button
+          title="知识库、策略与审计"
+          aria-pressed={right && panel === 'governance'}
+          onClick={() => showPanel('governance')}
+        >
+          <BookOpen />
+        </button>
+        <button
+          title="变更审批"
+          aria-pressed={right && panel === 'approvals'}
+          onClick={() => showPanel('approvals')}
+        >
+          <ShieldCheck />
+        </button>
+        <button title="刷新工作台" className="mt-auto" onClick={() => void refreshAll()}>
+          <RefreshCw />
+        </button>
+      </nav>
+      <aside hidden={!left} data-testid="left-pane" className="history">
+        <h1>KubeForge</h1>
         {/* Cluster selector */}
         <div className="space-y-2 border-b border-slate-800 p-3">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-slate-400">
-              目标集群 ({clusters.length})
-            </span>
+            <span className="text-[11px] font-semibold text-slate-400">目标集群 ({clusters.length})</span>
             <button
               type="button"
               onClick={() => setClusterModalOpen(true)}
@@ -1116,66 +1240,29 @@ export default function App() {
           )}
         </div>
 
-        {/* Incident Run launcher */}
-        <div className="space-y-2 border-b border-slate-800 p-3">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-slate-400">发起故障排障 Run</span>
-            <span className="font-mono text-[10px] text-slate-500">POST /api/v1/runs</span>
-          </div>
-          <textarea
-            data-testid="run-prompt"
-            rows={3}
-            value={runPrompt}
-            onChange={(e) => setRunPrompt(e.target.value)}
-            placeholder="描述故障现象（如：checkout Pod CrashLoopBackOff，或 Alertmanager 告警 Payload）..."
-            className="w-full resize-none rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
-          />
-          <div className="grid grid-cols-2 gap-1.5">
-            <input
-              data-testid="run-namespace"
-              value={runNamespace}
-              onChange={(e) => setRunNamespace(e.target.value)}
-              placeholder="namespace（可选）"
-              className="rounded-md border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
-            />
-            <input
-              data-testid="run-target-kind"
-              value={runTargetKind}
-              onChange={(e) => setRunTargetKind(e.target.value)}
-              placeholder="target_kind（可选）"
-              className="rounded-md border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
-            />
-          </div>
-          <input
-            data-testid="run-target-name"
-            value={runTargetName}
-            onChange={(e) => setRunTargetName(e.target.value)}
-            placeholder="target_name（可选，用于同工作负载 In-flight 去重）"
-            className="w-full rounded-md border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
-          />
-          <button
-            type="button"
-            data-testid="start-run-button"
-            disabled={startingRun || !runPrompt.trim()}
-            onClick={() => void handleStartRun()}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
-          >
-            <Activity className="h-3.5 w-3.5" />
-            <span>{startingRun ? '正在发起排障...' : '发起排障 Run'}</span>
+        <div className="history-tools">
+          <button className="new-run" onClick={composeRun}>
+            <Plus size={17} />
+            新建排障
           </button>
-          <div className="space-y-1">
-            {INCIDENT_PROMPTS.slice(0, 2).map((prompt) => (
-              <button
-                key={prompt}
-                type="button"
-                onClick={() => setRunPrompt(prompt)}
-                className="block w-full truncate rounded border border-slate-800/80 bg-slate-950/50 px-2 py-1 text-left text-[10px] text-slate-400 hover:border-sky-700 hover:text-slate-200"
-                title={prompt}
-              >
-                {prompt}
+          <label>
+            <Search size={16} />
+            <input
+              ref={search}
+              placeholder="搜索任务或会话"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {query ? (
+              <button title="清空搜索" onClick={() => setQuery('')}>
+                <X size={14} />
               </button>
-            ))}
-          </div>
+            ) : (
+              <kbd>Ctrl K</kbd>
+            )}
+          </label>
+        </div>
+        <div>
           {runNotice && (
             <div
               data-testid="run-notice"
@@ -1200,17 +1287,16 @@ export default function App() {
           <section>
             <div className="mb-1.5 flex items-center justify-between px-1">
               <span className="text-[11px] font-semibold text-slate-400">
-                排障任务 Runs ({runs.length})
+                排障任务 · {visibleRuns.length}
               </span>
-              <span className="font-mono text-[10px] text-slate-600">in-flight dedup</span>
             </div>
-            {runs.length === 0 ? (
+            {visibleRuns.length === 0 ? (
               <div className="rounded-lg border border-dashed border-slate-800 px-2.5 py-3 text-[11px] text-slate-500">
-                尚未发起排障 Run。填写故障描述后点击“发起排障 Run”。
+                {query ? '没有匹配的任务' : '暂无排障任务'}
               </div>
             ) : (
               <div className="space-y-1.5">
-                {runs.map((run) => (
+                {visibleRuns.map((run) => (
                   <button
                     key={run.id}
                     type="button"
@@ -1236,7 +1322,7 @@ export default function App() {
                         </span>
                       )}
                       <span>ns:{run.namespace}</span>
-                      <span>{new Date(run.created_at).toLocaleTimeString()}</span>
+                      <span>{historyTime(run.created_at)}</span>
                       <span className="ml-auto">{run.step_count} steps</span>
                     </div>
                   </button>
@@ -1248,7 +1334,7 @@ export default function App() {
           <section>
             <div className="mb-1.5 flex items-center justify-between px-1">
               <span className="text-[11px] font-semibold text-slate-400">
-                会话 Sessions ({sessions.length})
+                诊断会话 · {visibleSessions.length}
               </span>
               <button
                 type="button"
@@ -1259,13 +1345,13 @@ export default function App() {
                 新建
               </button>
             </div>
-            {sessions.length === 0 ? (
+            {visibleSessions.length === 0 ? (
               <div className="rounded-lg border border-dashed border-slate-800 px-2.5 py-3 text-[11px] text-slate-500">
-                暂无会话。排障 Run 会自动创建关联会话，也可新建会话进行交互式诊断。
+                {query ? '没有匹配的会话' : '暂无诊断会话'}
               </div>
             ) : (
               <div className="space-y-1">
-                {sessions.map((session) => (
+                {visibleSessions.map((session) => (
                   <div
                     key={session.id}
                     className={`group flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs transition ${
@@ -1282,7 +1368,7 @@ export default function App() {
                     >
                       <div className="truncate font-medium">{session.title}</div>
                       <div className="font-mono text-[10px] text-slate-500">
-                        {session.mode} · {new Date(session.created_at).toLocaleTimeString()}
+                        {session.mode} · {historyTime(session.created_at)}
                       </div>
                     </button>
                     <button
@@ -1299,85 +1385,83 @@ export default function App() {
             )}
           </section>
         </div>
+        {health && (
+          <div className="provider">
+            <span />
+            <div>{health.llm_provider}</div>
+            <small>{health.db_driver}</small>
+          </div>
+        )}
       </aside>
+      {left && <PaneDivider side="left" />}
 
       {/* Center: Streaming timeline + collapsible OTel Trace waterfall */}
       <main data-testid="center-pane" className="flex min-w-0 flex-1 flex-col">
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/40 px-4 py-2 text-xs">
-          <div className="flex min-w-0 items-center gap-2">
-            <Bot className="h-4 w-4 shrink-0 text-sky-400" />
-            <span className="truncate font-semibold text-slate-100">
-              {activeKind === 'run'
-                ? `排障 Run · ${activeRunId.slice(0, 8)}`
-                : activeKind === 'session'
-                ? activeSession?.title || '诊断会话'
-                : 'K8s 故障诊断与受控修复工作台'}
-            </span>
-            {activeKind === 'run' && activeRun && <RunStatusBadge status={activeRun.status} />}
-            {activeKind === 'session' && (
-              <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-                {selectedMode}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            {activeKind === 'run' && activeRun && (
-              <span className="hidden items-center gap-2 font-mono text-[10px] text-slate-500 md:flex">
-                <span>{clusterName(activeRun.cluster_id)}</span>
-                <span>ns:{activeRun.namespace}</span>
-                <span>steps:{activeRun.step_count}</span>
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={() => void refreshAll()}
-              className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:text-sky-300"
-            >
-              <RefreshCw className="h-3 w-3" />
-              刷新
-            </button>
-          </div>
-        </header>
-
-        {/* Collapsible OTel Trace waterfall */}
-        <div className="border-b border-slate-800 bg-slate-900/35">
-          <button
-            type="button"
-            data-testid="trace-toggle"
-            aria-expanded={traceExpanded}
-            onClick={() => setTraceExpanded((prev) => !prev)}
-            className="flex w-full items-center justify-between px-4 py-2 text-xs"
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <Activity className="h-3.5 w-3.5 text-sky-400" />
-              <span className="font-medium text-slate-200">OTel Trace 瀑布</span>
-              <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-                {activeKind === 'run' ? `${runTrace?.spans?.length ?? 0} spans` : '仅 Runs'}
-              </span>
-              {activeKind === 'run' && runTrace && (
-                <span className="hidden font-mono text-[10px] text-slate-500 sm:inline">
-                  KV cache {(Math.max(0, runTrace.kv_cache_hit_ratio) * 100).toFixed(1)}% · $
-                  {runTrace.estimated_cost_usd.toFixed(4)}
-                </span>
-              )}
-            </span>
-            <span className="flex shrink-0 items-center gap-1 text-[11px] text-slate-400">
-              {traceExpanded ? '收起' : '展开'}
-              {traceExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-            </span>
+        <header className="crumb">
+          <button title="切换任务列表" onClick={() => setLeft(!left)}>
+            <PanelLeft size={18} />
           </button>
-          {traceExpanded && (
-            <div className="max-h-[38vh] overflow-y-auto border-t border-slate-800 bg-slate-950/60 px-4 py-3">
-              {activeKind === 'run' ? (
-                <TraceWaterfall trace={runTrace} loading={runTraceLoading} error={runTraceError} />
-              ) : (
-                <div className="rounded-lg border border-dashed border-slate-800 px-4 py-4 text-center text-[11px] text-slate-500">
-                  选择左侧排障 Run 查看 k8s_agent.run 耗时树、KV Cache 命中率与成本归因。
-                </div>
-              )}
+          <span>排障工作台</span>
+          <ChevronRight size={14} />
+          <code>
+            {activeKind === 'run' ? activeRunId.slice(0, 8) : activeKind === 'session' ? '诊断会话' : '概览'}
+          </code>
+          <button className="ml-auto" title="新建排障" onClick={composeRun}>
+            <Plus size={18} />
+          </button>
+          <button
+            title="切换右侧面板"
+            onClick={() => {
+              setWide(false);
+              setRight(!right);
+            }}
+          >
+            <PanelRight size={18} />
+          </button>
+        </header>
+        {activeKind && (
+          <div className="subject">
+            <div className="flex items-center gap-3">
+              <h2 tabIndex={0} title={activeRun?.user_prompt}>
+                {activeKind === 'run' ? activeRun?.user_prompt : activeSession?.title || '诊断会话'}
+              </h2>
+              {activeRun && activeKind === 'run' && <RunStatusBadge status={activeRun.status} />}
             </div>
-          )}
-        </div>
+            <div className="meta">
+              <Boxes size={15} />
+              {activeRun && activeKind === 'run'
+                ? [
+                    clusterName(activeRun.cluster_id),
+                    activeRun.namespace,
+                    activeRun.target_kind,
+                    activeRun.target_name,
+                  ]
+                    .filter(Boolean)
+                    .join('  /  ')
+                : [selectedCluster?.name || '未绑定集群', selectedMode].join('  /  ')}
+            </div>
+            {activeKind === 'run' && (
+              <div className="switches">
+                <button aria-pressed={!traceExpanded} onClick={() => setTraceExpanded(false)}>
+                  诊断过程
+                </button>
+                <button
+                  data-testid="trace-toggle"
+                  aria-expanded={traceExpanded}
+                  aria-pressed={traceExpanded}
+                  onClick={() => setTraceExpanded(!traceExpanded)}
+                >
+                  调用链 Trace
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        {activeKind === 'run' && traceExpanded && (
+          <div className="flex-1 overflow-auto p-4">
+            <TraceWaterfall trace={runTrace} loading={runTraceLoading} error={runTraceError} />
+          </div>
+        )}
 
         {statusText && (
           <div className="border-b border-slate-800/80 bg-slate-900/30 px-4 py-1 font-mono text-[11px] text-sky-400">
@@ -1385,71 +1469,74 @@ export default function App() {
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto p-4" data-testid="timeline">
+        <div
+          key={activeRunId || activeSessionId}
+          className="flex-1 overflow-y-auto p-4"
+          hidden={activeKind === 'run' && traceExpanded}
+          data-testid="timeline"
+        >
           {activeKind === '' && (
-            <div className="mx-auto mt-10 max-w-2xl text-center">
-              <Sparkles className="mx-auto mb-3 h-10 w-10 text-sky-400" />
-              <h2 className="text-lg font-semibold text-slate-100">专注 K8s 故障诊断与受控修复</h2>
-              <p className="mx-auto mt-2 max-w-xl text-xs leading-relaxed text-slate-400">
-                在左侧选择集群并描述故障，系统会执行确定性 Preflight、召回结构化 Runbook、通过只读工具取证，
-                并在 L2 变更前暂停等待人工审批；右侧可查看 YAML Diff、交付通道与一键回滚。
-              </p>
-              <div className="mt-6 space-y-2 text-left">
-                {INCIDENT_PROMPTS.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    onClick={() => setRunPrompt(prompt)}
-                    className="block w-full rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3 text-xs text-slate-300 transition hover:border-sky-500/60 hover:bg-slate-900"
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
-              <p className="mt-4 text-[11px] text-slate-500">
-                点击示例可填入左侧排障表单；也可在左侧新建会话使用兼容的交互式聊天流。
-              </p>
+            <div className="welcome">
+              <Activity size={34} />
+              <h2>开始一次排障</h2>
+              <p>选择目标集群，描述你观察到的异常。变更执行前需要审批。</p>
+              <button className="new-run" onClick={composeRun}>
+                <Plus size={18} />
+                新建排障
+              </button>
             </div>
           )}
 
           {activeKind === 'run' && (
             <div className="space-y-3">
-              {(activeRun || runEvents.length > 0) ? (
+              {activeRun || runEvents.length > 0 ? (
                 <>
-                  <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-[10px] font-medium text-slate-500">排障请求</div>
-                        <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-slate-100">
-                          {activeRun?.user_prompt || '正在读取排障任务...'}
-                        </p>
+                  {!proposal && reportIntro && (
+                    <section className="insight">
+                      <h3>
+                        <Sparkles size={18} />
+                        诊断摘要
+                      </h3>
+                      <p>{reportIntro}</p>
+                      <button
+                        className="text-sky-300 text-xs"
+                        onClick={() =>
+                          document
+                            .querySelector('[data-testid=run-final-report]')
+                            ?.scrollIntoView({ block: 'start' })
+                        }
+                      >
+                        查看完整报告 →
+                      </button>
+                    </section>
+                  )}
+                  {proposal && (
+                    <section className="insight">
+                      <h3>
+                        <Sparkles size={18} />
+                        修复建议
+                      </h3>
+                      <p>{proposal.summary}</p>
+                      <ChangePreview diff={proposal.unified_diff || ''} />
+                      <div className="path">
+                        <code>
+                          {proposal.target_kind} / {proposal.target_name}
+                        </code>
+                        <ChevronRight size={16} />
+                        <span>{proposal.delivery_channel}</span>
+                        <ChevronRight size={16} />
+                        <button onClick={() => showPanel('approvals')}>等待审批</button>
                       </div>
-                      {activeRun && <RunStatusBadge status={activeRun.status} />}
-                    </div>
-                    {activeRun && (
-                      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[10px] text-slate-500">
-                        <span>cluster: {clusterName(activeRun.cluster_id)}</span>
-                        <span>ns: {activeRun.namespace}</span>
-                        {(activeRun.target_kind || activeRun.target_name) && (
-                          <span>
-                            target: {activeRun.target_kind || '-'}
-                            {activeRun.target_name ? `/${activeRun.target_name}` : ''}
-                          </span>
-                        )}
-                        <span>steps: {activeRun.step_count}</span>
-                        <span>
-                          tokens: {activeRun.input_tokens}↑ {activeRun.output_tokens}↓
-                        </span>
-                        <span>cached: {activeRun.cached_tokens}</span>
-                      </div>
-                    )}
-                    {activeRun?.error_message && (
-                      <div className="mt-2 rounded-md border border-rose-800/70 bg-rose-950/30 px-2.5 py-1.5 text-[11px] text-rose-200">
-                        {activeRun.error_message}
-                      </div>
-                    )}
-                  </div>
-
+                    </section>
+                  )}
+                  {activeRun?.error_message && <p className="text-rose-300">{activeRun.error_message}</p>}
+                  <h3 className="timeline-title">
+                    诊断时间线{' '}
+                    <small>
+                      {activeRun?.step_count} 步 · {activeRun?.input_tokens} 输入 / {activeRun?.output_tokens}{' '}
+                      输出
+                    </small>
+                  </h3>
                   {runEvents.length === 0 && runStreaming && (
                     <div className="rounded-lg border border-dashed border-slate-800 px-4 py-6 text-center text-[11px] text-slate-400">
                       正在订阅 Run 事件流...
@@ -1466,7 +1553,6 @@ export default function App() {
                       <span>事件流监听中（Last-Event-ID / after_seq 断线续传就绪）...</span>
                     </div>
                   )}
-                  <div ref={timelineEndRef} />
                 </>
               ) : (
                 <div className="rounded-lg border border-dashed border-slate-800 px-4 py-8 text-center text-xs text-slate-500">
@@ -1479,9 +1565,13 @@ export default function App() {
           {activeKind === 'session' && (
             <div className="space-y-4">
               {messages.length === 0 && !streaming && (
-                <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-xs text-slate-400">
-                  这会话支持兼容的交互式诊断流。输入故障追问并通过 SSE 实时接收推理与工具结果；
-                  当 Agent 生成修复提案时，审批单会出现在右侧审批与变更面板。
+                <div className="welcome">
+                  <MessageSquarePlus size={30} />
+                  <h2>有什么需要排查？</h2>
+                  <p>在下方发送问题，或新建排障任务跟踪修复过程。</p>
+                  <button className="new-run" onClick={composeRun}>
+                    新建排障
+                  </button>
                 </div>
               )}
 
@@ -1537,8 +1627,8 @@ export default function App() {
                         tool.risk === 'L2'
                           ? 'bg-amber-500/20 text-amber-300'
                           : tool.risk === 'L1'
-                          ? 'bg-sky-500/20 text-sky-300'
-                          : 'bg-emerald-500/20 text-emerald-300'
+                            ? 'bg-sky-500/20 text-sky-300'
+                            : 'bg-emerald-500/20 text-emerald-300'
                       }`}
                     >
                       {tool.risk}
@@ -1614,29 +1704,126 @@ export default function App() {
         )}
 
         {activeKind === 'run' && (
-          <div className="flex items-center justify-between gap-2 border-t border-slate-800 bg-slate-900/50 px-4 py-2 text-[11px] text-slate-500">
-            <span className="truncate">
-              流式事件源：{activeRunId ? `/api/v1/runs/${activeRunId}/stream` : '—'}
-            </span>
-            <span className={`shrink-0 font-mono ${runStreaming ? 'text-sky-300' : 'text-slate-500'}`}>
-              {runStreaming ? 'streaming' : 'idle'}
-            </span>
+          <div className="follow">
+            <span>{runStreaming ? '正在接收事件…' : '诊断记录'}</span>
+            {activeRun?.session_id && (
+              <button onClick={() => void selectSession(activeRun.session_id)}>
+                进入关联会话追问 <Send size={15} />
+              </button>
+            )}
           </div>
         )}
       </main>
 
       {/* Right: Approvals/Diff/Rollback + Governance/Runbook */}
-      <section className="w-[44%] min-w-[460px] max-w-[760px] shrink-0">
+      {right && !wide && <PaneDivider side="right" />}
+      <section hidden={!right} className={'review ' + (wide ? 'expanded' : '')}>
         <WorkbenchPane
+          tab={panel}
+          setTab={setPanel}
+          wide={wide}
+          expand={() => setWide(!wide)}
+          close={() => {
+            setRight(false);
+            setWide(false);
+          }}
           approvals={approvals}
           auditLogs={auditLogs}
           onApprovalUpdated={handleApprovalUpdated}
           onRefreshAudit={() => {
-            void api.listAuditLogs(40).then(setAuditLogs).catch(() => {});
+            void api
+              .listAuditLogs(40)
+              .then(setAuditLogs)
+              .catch(() => {});
           }}
         />
       </section>
 
+      {creating && (
+        <div
+          className="shade"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setCreating(false);
+          }}
+        >
+          <section role="dialog" aria-modal="true" aria-label="新建排障" className="launch space-y-3">
+            <div className="flex items-center justify-between">
+              <h2>新建排障</h2>
+              <button title="关闭" onClick={() => setCreating(false)}>
+                <X />
+              </button>
+            </div>
+            <select
+              aria-label="排障集群"
+              value={draftCluster}
+              onChange={(e) => setDraftCluster(e.target.value)}
+            >
+              <option value="">未绑定集群（离线预检）</option>
+              {clusters.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} · {c.environment}
+                </option>
+              ))}
+            </select>
+            <textarea
+              autoFocus
+              data-testid="run-prompt"
+              rows={3}
+              value={runPrompt}
+              onChange={(e) => setRunPrompt(e.target.value)}
+              placeholder="描述故障现象（如：checkout Pod CrashLoopBackOff，或 Alertmanager 告警 Payload）..."
+              className="w-full resize-none rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+            />
+            <div className="grid grid-cols-2 gap-1.5">
+              <input
+                data-testid="run-namespace"
+                value={runNamespace}
+                onChange={(e) => setRunNamespace(e.target.value)}
+                placeholder="namespace（可选）"
+                className="rounded-md border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
+              />
+              <input
+                data-testid="run-target-kind"
+                value={runTargetKind}
+                onChange={(e) => setRunTargetKind(e.target.value)}
+                placeholder="target_kind（可选）"
+                className="rounded-md border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+            <input
+              data-testid="run-target-name"
+              value={runTargetName}
+              onChange={(e) => setRunTargetName(e.target.value)}
+              placeholder="target_name（可选，用于同工作负载 In-flight 去重）"
+              className="w-full rounded-md border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
+            />
+            <button
+              type="button"
+              data-testid="start-run-button"
+              disabled={startingRun || !runPrompt.trim()}
+              onClick={() => void handleStartRun()}
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+            >
+              <Activity className="h-3.5 w-3.5" />
+              <span>{startingRun ? '正在发起排障...' : '发起排障 Run'}</span>
+            </button>
+            <div className="space-y-1">
+              {INCIDENT_PROMPTS.slice(0, 2).map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  onClick={() => setRunPrompt(prompt)}
+                  className="block w-full truncate rounded border border-slate-800/80 bg-slate-950/50 px-2 py-1 text-left text-[10px] text-slate-400 hover:border-sky-700 hover:text-slate-200"
+                  title={prompt}
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
+            {runError && <p className="text-rose-300">{runError}</p>}
+          </section>
+        </div>
+      )}
       <ClusterModal
         open={clusterModalOpen}
         onClose={() => setClusterModalOpen(false)}

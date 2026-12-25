@@ -9,8 +9,8 @@ async function main() {
     page.setDefaultTimeout(5000)
     const by = name => page.getByTestId(name)
     const now = new Date().toISOString()
-    const run = {id:'r', session_id:'s', status:'waiting_approval', created_at:now, updated_at:now, prompt:'Service recovery'}
-    let a = {id:'a', session_id:'s', run_id:'r', status:'executed', summary:'Repair', previous_yaml:'kind: Service', manifest_yaml:'kind: Service', delivery_channel:'direct_apply',created_at:now}
+    const run = {id:'r', session_id:'s', status:'waiting_approval', created_at:now, updated_at:now, user_prompt:'Service recovery'}
+    let a = {id:'a', session_id:'s', run_id:'r', status:'executed', summary:'Repair', previous_yaml:'kind: Service', manifest_yaml:'kind: Service', unified_diff:'-  app: old\n+  app: new', delivery_channel:'direct_apply',created_at:now}
     const spans = ['root','model'].map((name,i)=>({name,span_id:name,parent_span_id:i?'root':'',kind:i?'llm':'agent',started_at:now,latency_ms:12,status:'ok'}))
     const trace = {spans,input_tokens:100,output_tokens:20,cached_tokens:25,estimated_cost_usd:0.001,kv_cache_hit_ratio:0.25,total_latency_ms:12}
     const writes = [], cursors = []
@@ -33,10 +33,19 @@ async function main() {
         else return route.fulfill({status:409,json:{error:'resource drift'}})
         return route.fulfill({json:a})
       }
-      return route.fulfill({json:({'/runs':{runs:[run]},'/runs/r':run,'/runs/r/trace':trace,'/sessions/s':{session:{id:'s'},messages:[],approvals:[a]},'/approvals/pending':{approvals:[]}})[p] || {clusters:[],sessions:[],logs:[],status:'ok'}})
+      return route.fulfill({json:({'/runs':{runs:[run]},'/runs/r':run,'/runs/r/trace':trace,'/sessions/s':{session:{id:'s'},messages:[],approvals:[a,{...a,id:'foreign',run_id:'other',summary:'unrelated'}]},'/approvals/pending':{approvals:[]}})[p] || {clusters:[],sessions:[],logs:[],status:'ok'}})
     })
     const open = ()=>page.goto('http://fixture.test/',{waitUntil:'networkidle'})
     await open()
+    assert.equal(await by('approval-selector-item').count(),1)
+    assert.equal(await by('unified-diff-view').locator('.added').count(),1)
+    const divider=page.getByRole('button',{name:'调整任务栏宽度'})
+    const width=await by('left-pane').evaluate(el=>el.clientWidth)
+    await divider.press('ArrowRight')
+    assert.ok(await by('left-pane').evaluate(el=>el.clientWidth)>width)
+    await divider.dblclick()
+    await page.getByTitle('展开面板').click()
+    await page.getByTitle('还原').click()
     page.once('dialog',d=>d.dismiss())
     await by('rollback-button').click()
     assert.deepEqual(writes,[])
@@ -51,7 +60,7 @@ async function main() {
     assert.match(await by('trace-summary').innerText(),/0\.0010/)
     assert.equal(await by('trace-span-row').count(),2)
     await page.screenshot({path:'bin/workbench.png'})
-    await page.getByRole('button',{name:'Reject'}).click()
+    await page.getByRole('button',{name:'拒绝'}).click()
     await by('approve-button').waitFor({state:'detached'})
     assert.equal(writes[2],'/approvals/reverse/reject')
     a={...a,status:'awaiting_merge',delivery_channel:'gitops_pr',pr_url:'https://fixture.test/pr/1'}
